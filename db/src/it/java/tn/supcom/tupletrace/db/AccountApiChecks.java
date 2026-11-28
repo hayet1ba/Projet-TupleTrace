@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Vérifications HTTPS après déploiement sur le serveur et la base jetables du job build. */
 public final class AccountApiChecks {
+    private static final String CORRELATION = "X-Correlation-ID";
+    private static final String CLIENT_CORRELATION = "11111111-1111-4111-8111-111111111111";
     private final Connection operator;
     private final HttpClient client;
     private final UUID user = UUID.randomUUID(), org = UUID.randomUUID(), other = UUID.randomUUID();
@@ -63,6 +65,7 @@ public final class AccountApiChecks {
 
     private HttpResponse<String> request(String path, String json, String bearer, int expected) throws Exception {
         var req = HttpRequest.newBuilder(URI.create("https://localhost:8443/api" + path)).timeout(Duration.ofSeconds(10));
+        req.header(CORRELATION, CLIENT_CORRELATION);
         if (json != null) req.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json));
         if (bearer != null) req.header("Authorization", "Bearer " + bearer);
         var result = client.send(req.build(), HttpResponse.BodyHandlers.ofString());
@@ -144,9 +147,20 @@ public final class AccountApiChecks {
         }
     }
 
+    private static UUID correlationId(HttpResponse<String> response) {
+        var values = response.headers().allValues(CORRELATION);
+        assertEquals(1, values.size(), CORRELATION);
+        var value = values.getFirst();
+        var id = UUID.fromString(value);
+        assertEquals(id.toString(), value);
+        assertEquals(4, id.version());
+        assertNotEquals(CLIENT_CORRELATION, value);
+        return id;
+    }
+
     private void checkEvent(HttpResponse<String> response, String kind, UUID actor, UUID organization, UUID target)
             throws SQLException {
-        var correlation = UUID.fromString(response.headers().firstValue("X-Correlation-ID").orElseThrow());
+        var correlation = correlationId(response);
         try (var stmt = operator.prepareStatement("""
                 SELECT event_type,actor_id,organization_id,target_id FROM tt.audit_event WHERE correlation_id=?
                 """)) {
@@ -199,9 +213,12 @@ public final class AccountApiChecks {
         login("unknown-" + email, password, 401);
         request("/auth/login", "{\"email\":\"x\",\"password\":\"x\",\"roles\":[\"AUDITEUR\"]}", null, 400);
         String token = login(email, password, 200);
-        request("/auth/me", null, null, 401);
+        var anonymous = request("/auth/me", null, null, 401);
+        assertEquals("Bearer realm=\"TupleTrace\"", anonymous.headers().firstValue("WWW-Authenticate").orElseThrow());
         request("/auth/me", null, "invalid", 401);
-        assertProfile(request("/auth/me", null, token, 200), user, org);
+        var profile = request("/auth/me", null, token, 200);
+        assertNotEquals(correlationId(anonymous), correlationId(profile));
+        assertProfile(profile, user, org);
         String mine = "/organizations/" + org;
         request(mine, null, null, 401);
         checkEvent(request("/private", null, token, 403), "IAM_AUTHORIZATION_DENIED", user, org, null);
@@ -319,7 +336,9 @@ public final class AccountApiChecks {
         String audit = "tt.append_audit_event(uuid,uuid,text,uuid,uuid)";
         update("REVOKE EXECUTE ON FUNCTION " + audit + " FROM tt_app");
         try {
-            assertTrue(request("/auth/logout", "{}", second, 500).body().isBlank());
+            var failedLogout = request("/auth/logout", "{}", second, 500);
+            correlationId(failedLogout);
+            assertTrue(failedLogout.body().isBlank());
             request(mine, null, second, 200);
             assertTrue(request("/auth/factor/revoke", "{}", second, 500).body().isBlank());
         } finally {

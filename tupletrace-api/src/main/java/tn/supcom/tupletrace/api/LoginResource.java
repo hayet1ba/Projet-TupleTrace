@@ -48,7 +48,7 @@ public class LoginResource {
             if (fields == null) return response(400).build();
             password = fields.remove("password").toCharArray();
             var check = new PasswordAccounts(database).verify(fields.get("email"), password,
-                    InetAddress.getByName(request.getRemoteAddr()), UUID.randomUUID());
+                    InetAddress.getByName(request.getRemoteAddr()), RequestCorrelation.current(request));
             if (check.status() == PasswordAccounts.Status.RATE_LIMITED) return response(429).build();
             if (check.status() != PasswordAccounts.Status.VERIFIED) return response(401).build();
             var membership = directory.active(check.userId());

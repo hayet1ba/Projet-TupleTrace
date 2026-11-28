@@ -1,0 +1,164 @@
+package tn.supcom.tupletrace.api;
+
+import jakarta.security.enterprise.AuthenticationStatus;
+import jakarta.security.enterprise.authentication.mechanism.http.HttpMessageContext;
+import jakarta.servlet.ServletRequestWrapper;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.ws.rs.container.ContainerResponseContext;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.util.*;
+import java.util.concurrent.*;
+
+import tn.supcom.tupletrace.security.AccessTokens;
+import static org.junit.jupiter.api.Assertions.*;
+
+class RequestCorrelationTest {
+    private static <T> T stub(Class<T> type, InvocationHandler handler) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, handler));
+    }
+
+    private static HttpServletRequest request() {
+        return request(Map.of());
+    }
+
+    private static HttpServletRequest request(Map<String, String> incoming) {
+        var attributes = new HashMap<String, Object>();
+        return stub(HttpServletRequest.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getAttribute" -> attributes.get(args[0]);
+            case "setAttribute" -> attributes.put((String) args[0], args[1]);
+            case "getHeader" -> incoming.get(args[0]);
+            case "getHeaders" -> Collections.enumeration(incoming.containsKey(args[0])
+                    ? List.of(incoming.get(args[0])) : List.of());
+            case "getRequestURI" -> "/api/private";
+            case "getContextPath" -> "";
+            default -> throw new AssertionError(method);
+        });
+    }
+
+    @Test void sharesOneUuidAcrossWrappersAndConcurrentReaders() throws Exception {
+        var first = request();
+        var second = request();
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(8)) {
+            var results = new ArrayList<Future<UUID>>();
+            for (int i = 0; i < 32; i++) {
+                var wrapper = new ServletRequestWrapper(i % 2 == 0 ? first : second);
+                results.add(pool.submit(() -> {
+                    start.await();
+                    return RequestCorrelation.current(wrapper);
+                }));
+            }
+            start.countDown();
+            for (int i = 0; i < results.size(); i++) {
+                assertEquals(RequestCorrelation.current(i % 2 == 0 ? first : second), results.get(i).get());
+            }
+        }
+        UUID id = RequestCorrelation.current(first);
+        assertEquals(4, id.version());
+        assertEquals(id, UUID.fromString(id.toString()));
+        assertNotEquals(id, RequestCorrelation.current(second));
+    }
+
+    @Test void responseAddsOnlyTheTrustedHeader() throws Exception {
+        var headers = new MultivaluedHashMap<String, Object>();
+        headers.putSingle("Cache-Control", "no-store");
+        var response = stub(ContainerResponseContext.class, (p, method, args) -> {
+            if (method.getName().equals("getHeaders")) return headers;
+            throw new AssertionError(method);
+        });
+        var audit = new IamAudit();
+        audit.request = request();
+        audit.filter(null, response);
+        assertEquals(List.of(RequestCorrelation.current(audit.request).toString()), headers.get(RequestCorrelation.HEADER));
+        assertEquals("no-store", headers.getFirst("Cache-Control"));
+    }
+
+    @Test void twoAuditAppendsBindTheRequestUuid() throws Exception {
+        var bound = new ArrayList<UUID>();
+        var statement = stub(PreparedStatement.class, (p, method, args) -> {
+            if (method.getName().equals("setObject") && Integer.valueOf(4).equals(args[0])) bound.add((UUID) args[1]);
+            return method.getName().equals("execute") ? Boolean.TRUE : null;
+        });
+        var connection = stub(Connection.class, (p, method, args) -> statement);
+        var request = request();
+        var identity = new AccessTokens.Identity(UUID.randomUUID(), UUID.randomUUID(), null, UUID.randomUUID(), null);
+        for (String event : List.of("STARTED", "COMPLETED")) {
+            IamAudit.append(connection, identity, event, null, RequestCorrelation.current(request));
+        }
+        assertEquals(List.of(RequestCorrelation.current(request), RequestCorrelation.current(request)), bound);
+    }
+
+    @Test void anonymousRejectionPreservesChallengeAndIgnoresExternalIds() {
+        var headers = new HashMap<String, String>();
+        var statuses = new ArrayList<Integer>();
+        var response = stub(HttpServletResponse.class, (p, method, args) -> {
+            switch (method.getName()) {
+                case "setHeader" -> headers.put((String) args[0], (String) args[1]);
+                case "setStatus" -> statuses.add((Integer) args[0]);
+                default -> throw new AssertionError(method);
+            }
+            return null;
+        });
+        var protectedRoute = stub(HttpMessageContext.class, (p, method, args) -> {
+            if (method.getName().equals("isProtected")) return true;
+            throw new AssertionError(method);
+        });
+        var external = UUID.randomUUID().toString();
+        var request = request(Map.of("X-Correlation-ID", external, "X-Request-ID", "x".repeat(8192),
+                "traceparent", "untrusted\r\nvalue"));
+        var auth = new AccountAuthentication();
+        assertEquals(AuthenticationStatus.SEND_FAILURE, auth.validateRequest(request, response, protectedRoute));
+        var id = headers.get(RequestCorrelation.HEADER);
+        assertEquals(RequestCorrelation.current(request).toString(), id);
+        assertNotEquals(external, id);
+        assertEquals(List.of(401), statuses);
+        assertEquals("no-store", headers.get("Cache-Control"));
+        assertEquals("Bearer realm=\"TupleTrace\"", headers.get("WWW-Authenticate"));
+    }
+
+    @Test void publicRequestKeepsOneIdFromAuthenticationToRest() {
+        var request = request();
+        var servletHeaders = new HashMap<String, String>();
+        var servletResponse = stub(HttpServletResponse.class, (p, method, args) -> {
+            if (!method.getName().equals("setHeader")) throw new AssertionError(method);
+            servletHeaders.put((String) args[0], (String) args[1]);
+            return null;
+        });
+        var publicRoute = stub(HttpMessageContext.class, (p, method, args) -> switch (method.getName()) {
+            case "isProtected" -> false;
+            case "doNothing" -> AuthenticationStatus.NOT_DONE;
+            default -> throw new AssertionError(method);
+        });
+        assertEquals(AuthenticationStatus.NOT_DONE,
+                new AccountAuthentication().validateRequest(request, servletResponse, publicRoute));
+
+        var restHeaders = new MultivaluedHashMap<String, Object>();
+        var restResponse = stub(ContainerResponseContext.class, (p, method, args) -> {
+            if (method.getName().equals("getHeaders")) return restHeaders;
+            throw new AssertionError(method);
+        });
+        var audit = new IamAudit();
+        audit.request = new jakarta.servlet.http.HttpServletRequestWrapper(request);
+        audit.filter(null, restResponse);
+        String id = RequestCorrelation.current(request).toString();
+        assertEquals(Map.of(RequestCorrelation.HEADER, id), servletHeaders);
+        assertEquals(List.of(id), restHeaders.get(RequestCorrelation.HEADER));
+    }
+
+    @Test void responseFailureDoesNotLeakIntoNextRequest() {
+        var audit = new IamAudit();
+        audit.request = request();
+        var broken = stub(ContainerResponseContext.class, (p, method, args) -> {
+            throw new IllegalStateException("Response unavailable");
+        });
+        assertThrows(IllegalStateException.class, () -> audit.filter(null, broken));
+        assertNotEquals(RequestCorrelation.current(audit.request), RequestCorrelation.current(request()));
+    }
+}
