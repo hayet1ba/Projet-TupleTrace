@@ -337,7 +337,13 @@ public final class AccountApiChecks {
         update("REVOKE EXECUTE ON FUNCTION " + audit + " FROM tt_app");
         try {
             var failedLogout = request("/auth/logout", "{}", second, 500);
-            correlationId(failedLogout);
+            try (var query = operator.prepareStatement("SELECT count(*) FROM tt.audit_event WHERE correlation_id=?")) {
+                query.setObject(1, correlationId(failedLogout));
+                try (var rows = query.executeQuery()) {
+                    assertTrue(rows.next());
+                    assertEquals(0L, rows.getLong(1));
+                }
+            }
             assertTrue(failedLogout.body().isBlank());
             request(mine, null, second, 200);
             assertTrue(request("/auth/factor/revoke", "{}", second, 500).body().isBlank());
