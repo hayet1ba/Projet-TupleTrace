@@ -82,17 +82,63 @@ class RequestCorrelationTest {
 
     @Test void twoAuditAppendsBindTheRequestUuid() throws Exception {
         var bound = new ArrayList<UUID>();
-        var statement = stub(PreparedStatement.class, (p, method, args) -> {
-            if (method.getName().equals("setObject") && Integer.valueOf(4).equals(args[0])) bound.add((UUID) args[1]);
-            return method.getName().equals("execute") ? Boolean.TRUE : null;
+        var parameters = new HashMap<Integer, Object>();
+        var writes = new ArrayList<Map<Integer, Object>>();
+        var statement = stub(PreparedStatement.class, (p, method, args) -> switch (method.getName()) {
+            case "setObject", "setString" -> parameters.put((Integer) args[0], args[1]);
+            case "execute" -> {
+                writes.add(new HashMap<>(parameters));
+                bound.add((UUID) parameters.get(4));
+                parameters.clear();
+                yield true;
+            }
+            case "close" -> null;
+            default -> throw new AssertionError(method);
         });
-        var connection = stub(Connection.class, (p, method, args) -> statement);
+        var connection = stub(Connection.class, (p, method, args) -> {
+            assertEquals("prepareStatement", method.getName());
+            assertEquals("SELECT tt.append_audit_event(?,?,?,?,?)", args[0]);
+            return statement;
+        });
         var request = request();
         var identity = new AccessTokens.Identity(UUID.randomUUID(), UUID.randomUUID(), null, UUID.randomUUID(), null);
-        for (String event : List.of("STARTED", "COMPLETED")) {
-            IamAudit.append(connection, identity, event, null, RequestCorrelation.current(request));
+        for (var event : List.of(AuditTrail.Event.DOWNLOAD_SUCCEEDED, AuditTrail.Event.VERIFICATION_SUCCEEDED)) {
+            AuditTrail.append(connection, identity, event, null, RequestCorrelation.current(request));
         }
         assertEquals(List.of(RequestCorrelation.current(request), RequestCorrelation.current(request)), bound);
+        assertEquals(2, writes.size());
+        assertEquals("DOWNLOAD_SUCCEEDED", writes.getFirst().get(3));
+        assertEquals("VERIFICATION_SUCCEEDED", writes.getLast().get(3));
+        for (var write : writes) {
+            assertEquals(Set.of(1, 2, 3, 4, 5), write.keySet());
+            assertEquals(identity.organization(), write.get(1));
+            assertEquals(identity.subject(), write.get(2));
+            assertNull(write.get(5));
+        }
+    }
+
+    @Test void eventNamesAreClosedAndMatchTheSqlConstraint() {
+        for (var event : AuditTrail.Event.values()) {
+            assertTrue(event.name().matches("[A-Z][A-Z0-9_]{0,63}"));
+        }
+        for (String suffix : List.of("\r", "\n", "\r\n", "\t", "\u0085", "\u2028", "\u2029", "x".repeat(1000))) {
+            assertThrows(IllegalArgumentException.class, () -> AuditTrail.Event.valueOf("ACCESS_DENIED" + suffix));
+        }
+    }
+
+    @Test void missingContextFailsBeforeAnyJdbcCall() {
+        var connection = stub(Connection.class, (p, method, args) -> { throw new AssertionError(method); });
+        var id = UUID.randomUUID();
+        var identity = new AccessTokens.Identity(id, id, null, id, null);
+        var event = AuditTrail.Event.ACCESS_DENIED;
+        assertThrows(NullPointerException.class, () -> AuditTrail.append(null, identity, event, null, id));
+        assertThrows(NullPointerException.class, () -> AuditTrail.append(connection, null, event, null, id));
+        assertThrows(NullPointerException.class, () -> AuditTrail.append(connection, identity, null, null, id));
+        assertThrows(NullPointerException.class, () -> AuditTrail.append(connection, identity, event, null, null));
+        for (var incomplete : List.of(new AccessTokens.Identity(null, id, null, id, null),
+                new AccessTokens.Identity(id, id, null, null, null))) {
+            assertThrows(NullPointerException.class, () -> AuditTrail.append(connection, incomplete, event, null, id));
+        }
     }
 
     @Test void anonymousRejectionPreservesChallengeAndIgnoresExternalIds() {

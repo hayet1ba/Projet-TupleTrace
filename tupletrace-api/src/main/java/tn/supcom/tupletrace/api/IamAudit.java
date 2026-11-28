@@ -13,7 +13,6 @@ import jakarta.ws.rs.ext.Provider;
 import tn.supcom.tupletrace.security.AccessTokens;
 
 import javax.sql.DataSource;
-import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.UUID;
 
@@ -28,27 +27,15 @@ public class IamAudit implements ContainerResponseFilter {
         response.getHeaders().putSingle(RequestCorrelation.HEADER, correlation.toString());
         var identity = (AccessTokens.Identity) request.getAttribute(AccessTokens.Identity.class.getName());
         if (identity == null) return;
-        String event;
-        if (response.getStatus() == 403) event = "IAM_AUTHORIZATION_DENIED";
+        AuditTrail.Event event;
+        if (response.getStatus() == 403) event = AuditTrail.Event.IAM_AUTHORIZATION_DENIED;
         else if (response.getStatus() == 404 && context.getUriInfo().getPathParameters().containsKey("organization"))
-            event = "IAM_ORGANIZATION_NOT_FOUND";
+            event = AuditTrail.Event.IAM_ORGANIZATION_NOT_FOUND;
         else return;
         try (var connection = database.getConnection()) {
-            append(connection, identity, event, null, correlation);
+            AuditTrail.append(connection, identity, event, null, correlation);
         } catch (SQLException failure) {
             throw new StorageFailure(failure);
-        }
-    }
-
-    static void append(Connection connection, AccessTokens.Identity identity, String event, UUID target, UUID correlation)
-            throws SQLException {
-        try (var statement = connection.prepareStatement("SELECT tt.append_audit_event(?,?,?,?,?)")) {
-            statement.setObject(1, identity.organization());
-            statement.setObject(2, identity.subject());
-            statement.setString(3, event);
-            statement.setObject(4, correlation);
-            statement.setObject(5, target);
-            statement.execute();
         }
     }
 
@@ -57,7 +44,7 @@ public class IamAudit implements ContainerResponseFilter {
         StorageFailure(SQLException failure) {
             super(Response.serverError().header("Cache-Control", "no-store").build(), failure);
             System.getLogger(IamAudit.class.getName()).log(System.Logger.Level.ERROR,
-                    "IAM database operation failed (SQLSTATE {0})", failure.getSQLState());
+                    "IAM database operation failed");
         }
     }
 }
