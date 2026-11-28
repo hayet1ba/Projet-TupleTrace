@@ -53,7 +53,7 @@ public class SessionResource {
             revoke.setObject(1, identity.tokenId());
             revoke.setTimestamp(2, Timestamp.from(identity.expiresAt()));
             revoke.execute();
-            return audited(connection, identity, "IAM_LOGOUT", identity.tokenId());
+            return audited(connection, RequestCorrelation.current(request), identity, "IAM_LOGOUT", identity.tokenId());
         } catch (SQLException failure) {
             throw new IamAudit.StorageFailure(failure);
         }
@@ -75,16 +75,16 @@ public class SessionResource {
                 result.next();
                 if (!result.getBoolean(1)) return status(403);
             }
-            return audited(connection, identity, "IAM_FACTOR_REVOKED", identity.proof().factor());
+            return audited(connection, RequestCorrelation.current(request), identity, "IAM_FACTOR_REVOKED", identity.proof().factor());
         } catch (SQLException failure) {
             throw new IamAudit.StorageFailure(failure);
         }
     }
 
-    private static Response audited(Connection connection, AccessTokens.Identity identity,
+    private static Response audited(Connection connection, UUID correlation, AccessTokens.Identity identity,
                                     String event, UUID target) throws SQLException {
-        var correlation = IamAudit.append(connection, identity, event, target);
-        return Response.noContent().header("Cache-Control", "no-store").header(IamAudit.CORRELATION, correlation).build();
+        IamAudit.append(connection, identity, event, target, correlation);
+        return Response.noContent().header("Cache-Control", "no-store").build();
     }
 
     private static Response status(int code) {

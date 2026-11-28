@@ -19,12 +19,13 @@ import java.util.UUID;
 
 @Provider
 public class IamAudit implements ContainerResponseFilter {
-    static final String CORRELATION = "X-Correlation-ID";
     @Resource(lookup = "java:/jdbc/TupleTraceDS") DataSource database;
     @Context HttpServletRequest request;
 
     @Override
     public void filter(ContainerRequestContext context, ContainerResponseContext response) {
+        UUID correlation = RequestCorrelation.current(request);
+        response.getHeaders().putSingle(RequestCorrelation.HEADER, correlation.toString());
         var identity = (AccessTokens.Identity) request.getAttribute(AccessTokens.Identity.class.getName());
         if (identity == null) return;
         String event;
@@ -33,16 +34,14 @@ public class IamAudit implements ContainerResponseFilter {
             event = "IAM_ORGANIZATION_NOT_FOUND";
         else return;
         try (var connection = database.getConnection()) {
-            UUID correlation = append(connection, identity, event, null);
-            response.getHeaders().putSingle(CORRELATION, correlation.toString());
+            append(connection, identity, event, null, correlation);
         } catch (SQLException failure) {
             throw new StorageFailure(failure);
         }
     }
 
-    static UUID append(Connection connection, AccessTokens.Identity identity, String event, UUID target)
+    static void append(Connection connection, AccessTokens.Identity identity, String event, UUID target, UUID correlation)
             throws SQLException {
-        UUID correlation = UUID.randomUUID();
         try (var statement = connection.prepareStatement("SELECT tt.append_audit_event(?,?,?,?,?)")) {
             statement.setObject(1, identity.organization());
             statement.setObject(2, identity.subject());
@@ -51,7 +50,6 @@ public class IamAudit implements ContainerResponseFilter {
             statement.setObject(5, target);
             statement.execute();
         }
-        return correlation;
     }
 
     @ApplicationException(rollback = true)
