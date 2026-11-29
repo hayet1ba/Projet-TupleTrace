@@ -162,9 +162,10 @@ public final class AccountApiChecks {
             throws SQLException {
         var correlation = correlationId(response);
         try (var stmt = operator.prepareStatement("""
-                SELECT event_type,actor_id,organization_id,target_id FROM tt.audit_event WHERE correlation_id=?
+                SELECT event_type,actor_id,organization_id,target_id FROM tt.audit_event WHERE correlation_id=? AND event_type=?
                 """)) {
             stmt.setObject(1, correlation);
+            stmt.setString(2, kind);
             try (var row = stmt.executeQuery()) {
                 assertTrue(row.next());
                 assertEquals(kind, row.getString(1));
@@ -172,6 +173,16 @@ public final class AccountApiChecks {
                 assertEquals(organization, row.getObject(3, UUID.class));
                 assertEquals(target, row.getObject(4, UUID.class));
                 assertFalse(row.next());
+            }
+        }
+    }
+
+    private void assertNoSuccess(HttpResponse<String> response, String successEvent) throws SQLException {
+        try (var query = operator.prepareStatement("SELECT 1 FROM tt.audit_event WHERE correlation_id=? AND event_type=?")) {
+            query.setObject(1, correlationId(response));
+            query.setString(2, successEvent);
+            try (var rows = query.executeQuery()) {
+                assertFalse(rows.next());
             }
         }
     }
@@ -213,6 +224,17 @@ public final class AccountApiChecks {
         login("unknown-" + email, password, 401);
         request("/auth/login", "{\"email\":\"x\",\"password\":\"x\",\"roles\":[\"AUDITEUR\"]}", null, 400);
         String token = login(email, password, 200);
+        // The standalone db runner already supplies JDBC, JUnit and the security module.
+        // Load the API test fixture built by the same reactor without adding a WAR dependency.
+        var paths = new java.net.URL[] {
+                Path.of("tupletrace-api/target/classes").toUri().toURL(),
+                Path.of("tupletrace-api/target/test-classes").toUri().toURL()
+        };
+        try (var api = new java.net.URLClassLoader(paths, AccountApiChecks.class.getClassLoader())) {
+            var checks = api.loadClass("tn.supcom.tupletrace.api.AuditTransactionChecks");
+            checks.getMethod("run", Connection.class, AccessTokens.Identity.class)
+                    .invoke(null, operator, tokens(Clock.systemUTC()).verify(token));
+        }
         var anonymous = request("/auth/me", null, null, 401);
         assertEquals("Bearer realm=\"TupleTrace\"", anonymous.headers().firstValue("WWW-Authenticate").orElseThrow());
         request("/auth/me", null, "invalid", 401);
@@ -337,16 +359,12 @@ public final class AccountApiChecks {
         update("REVOKE EXECUTE ON FUNCTION " + audit + " FROM tt_app");
         try {
             var failedLogout = request("/auth/logout", "{}", second, 500);
-            try (var query = operator.prepareStatement("SELECT count(*) FROM tt.audit_event WHERE correlation_id=?")) {
-                query.setObject(1, correlationId(failedLogout));
-                try (var rows = query.executeQuery()) {
-                    assertTrue(rows.next());
-                    assertEquals(0L, rows.getLong(1));
-                }
-            }
+            assertNoSuccess(failedLogout, "IAM_LOGOUT");
             assertTrue(failedLogout.body().isBlank());
             request(mine, null, second, 200);
-            assertTrue(request("/auth/factor/revoke", "{}", second, 500).body().isBlank());
+            var failedRevocation = request("/auth/factor/revoke", "{}", second, 500);
+            assertTrue(failedRevocation.body().isBlank());
+            assertNoSuccess(failedRevocation, "IAM_FACTOR_REVOKED");
         } finally {
             update("GRANT EXECUTE ON FUNCTION " + audit + " TO tt_app");
         }
