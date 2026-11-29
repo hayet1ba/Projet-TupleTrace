@@ -21,4 +21,16 @@ class PasswordHasherTest {
         assertFalse(PasswordHasher.accepts(new char[1025]));
         assertFalse(PasswordHasher.accepts(("a".repeat(12) + Character.MIN_HIGH_SURROGATE).toCharArray()));
     }
+
+    @Test
+    void verifiesCredentialGeneratedWithBc187() {
+        var hex = HexFormat.of();
+        var salt = hex.parseHex("101112131415161718191a1b1c1d1e1f");
+        var stored = hex.parseHex("79d3c37210e0b7cee2cd4f4e9f86c1eebe76a7aac3b07547578cd588fa4667b5");
+        var password = "TupleTrace-fixture-\u00e9-\ud83d\udd12".toCharArray();
+
+        assertArrayEquals(stored, PasswordHasher.derive(password, salt));
+        assertTrue(PasswordHasher.matches(password, salt, stored));
+        assertFalse(PasswordHasher.matches("TupleTrace-other-fixture".toCharArray(), salt, stored));
+    }
 }
