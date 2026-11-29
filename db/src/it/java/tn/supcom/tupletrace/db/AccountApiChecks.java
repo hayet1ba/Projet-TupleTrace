@@ -27,7 +27,10 @@ public final class AccountApiChecks {
     private final HttpClient client;
     private final UUID user = UUID.randomUUID(), org = UUID.randomUUID(), other = UUID.randomUUID();
     private final String email = user + "@example.invalid";
-    private final String password = UUID.randomUUID().toString();
+    private final String password = "TupleTrace-fixture-\u00e9-\ud83d\udd12";
+    // Raw credential generated with bcprov-jdk18on 1.87, frozen in PasswordHasherTest.
+    private static final String HISTORICAL_SALT = "101112131415161718191a1b1c1d1e1f";
+    private static final String HISTORICAL_VERIFIER = "79d3c37210e0b7cee2cd4f4e9f86c1eebe76a7aac3b07547578cd588fa4667b5";
 
     private AccountApiChecks(Connection operator, HttpClient client) {
         this.operator = operator;
@@ -211,7 +214,8 @@ public final class AccountApiChecks {
     private void run() throws Exception {
         update("INSERT INTO tt.organization(id,name,status) VALUES (?,'A','ACTIVE'),(?,'B','ACTIVE')", org, other);
         update("INSERT INTO tt.app_user(id,email,organization_id,status) VALUES (?,?,?,'ACTIVE')", user,email,org);
-        PasswordAccounts.enroll(operator, user, password.toCharArray());
+        update("INSERT INTO tt.password_credential(user_id,salt,verifier) VALUES (?,decode(?,'hex'),decode(?,'hex'))",
+                user, HISTORICAL_SALT, HISTORICAL_VERIFIER);
         String grant = "INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'AUDITEUR')";
         UUID colleague = UUID.randomUUID();
         String colleagueEmail = colleague + "@example.invalid";
@@ -241,6 +245,18 @@ public final class AccountApiChecks {
         var profile = request("/auth/me", null, token, 200);
         assertNotEquals(correlationId(anonymous), correlationId(profile));
         assertProfile(profile, user, org);
+        try (var stmt = operator.prepareStatement("""
+                SELECT profile,encode(salt,'hex'),encode(verifier,'hex')
+                FROM tt.password_credential WHERE user_id=?
+                """)) {
+            stmt.setObject(1, user);
+            try (var row = stmt.executeQuery()) {
+                assertTrue(row.next());
+                assertEquals("argon2id-v19-m65536-t3-p1", row.getString(1));
+                assertEquals(HISTORICAL_SALT, row.getString(2));
+                assertEquals(HISTORICAL_VERIFIER, row.getString(3));
+            }
+        }
         String mine = "/organizations/" + org;
         request(mine, null, null, 401);
         checkEvent(request("/private", null, token, 403), "IAM_AUTHORIZATION_DENIED", user, org, null);
