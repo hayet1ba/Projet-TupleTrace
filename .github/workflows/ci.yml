@@ -106,6 +106,22 @@ jobs:
           TT_MIGRATION_PASSWORD="$TT_MIGRATION_PASSWORD" java -cp "$classpath" \
             tn.supcom.tupletrace.db.AccountApiChecks "$server/standalone/configuration/application.keystore"
 
+  flyway-upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Qualifier la reprise Flyway 11.20.3 par 13.13.0
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash ci/check-flyway-upgrade.sh
+
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 10
