@@ -13,6 +13,7 @@ public final class AuditTrail {
 
     /** Names are persisted verbatim and participate in the event hash. */
     public enum Event {
+        OAUTH_TOKEN_ISSUED,
         IAM_LOGOUT, IAM_FACTOR_REVOKED, IAM_AUTHORIZATION_DENIED, IAM_ORGANIZATION_NOT_FOUND,
         ISSUANCE_SUCCEEDED, ISSUANCE_FAILED, DOWNLOAD_SUCCEEDED, DOWNLOAD_FAILED,
         VERIFICATION_SUCCEEDED, VERIFICATION_FAILED, ACCESS_DENIED

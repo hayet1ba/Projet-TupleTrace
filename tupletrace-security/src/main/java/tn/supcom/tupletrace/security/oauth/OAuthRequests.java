@@ -25,9 +25,9 @@ public final class OAuthRequests {
         String challenge = required(params, "code_challenge", 43);
         if (!Pkce.validChallenge(challenge) || !"S256".equals(required(params, "code_challenge_method", 16)))
             throw INVALID_REQUEST.failure();
-        String state = required(params, "state", 512);
-        String scope = parameter(params, "scope", 128);
-        if (scope != null && !"profile".equals(scope)) throw INVALID_SCOPE.failure();
+        String state = responseState(params);
+        if (state == null) throw INVALID_REQUEST.failure();
+        String scope = OAuthScopes.requested(parameter(params, "scope", 128));
         return new Authorization(client, redirect, challenge, state, scope);
     }
 
@@ -44,6 +44,18 @@ public final class OAuthRequests {
         return new Exchange(client, redirect, code, verifier);
     }
 
+    /** Only a single printable ASCII state may be persisted or returned with an error. */
+    public static String responseState(Map<String, List<String>> params) {
+        var values = params.get("state");
+        if (values == null || values.size() != 1) return null;
+        String state = values.getFirst();
+        return state != null && !state.isEmpty() && printable(state, 512) ? state : null;
+    }
+
+    private static boolean printable(String value, int limit) {
+        return value.length() <= limit && value.chars().allMatch(c -> c >= 0x20 && c <= 0x7e);
+    }
+
     private static String required(Map<String, List<String>> params, String name, int limit) {
         String value = parameter(params, name, limit);
         if (value == null) throw INVALID_REQUEST.failure();
@@ -56,7 +68,7 @@ public final class OAuthRequests {
         if (values.size() != 1 || values.getFirst() == null) throw INVALID_REQUEST.failure();
         String value = values.getFirst();
         if (value.isEmpty()) return null;
-        if (value.length() > limit || !value.chars().allMatch(c -> c >= 0x20 && c <= 0x7e))
+        if (!printable(value, limit))
             throw INVALID_REQUEST.failure();
         return value;
     }

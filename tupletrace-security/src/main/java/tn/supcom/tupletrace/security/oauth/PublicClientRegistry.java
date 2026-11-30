@@ -9,6 +9,7 @@ import java.util.stream.Collectors;
 public final class PublicClientRegistry {
     public static final String PWA_CLIENT_ID = "tupletrace-pwa";
     private final Map<String, Set<String>> callbacks;
+    private final Set<String> origins;
 
     public PublicClientRegistry(Map<String, Set<String>> registrations) {
         callbacks = registrations.entrySet().stream().collect(Collectors.toUnmodifiableMap(entry -> {
@@ -31,7 +32,13 @@ public final class PublicClientRegistry {
             }
             return uris;
         }));
+        origins = callbacks.values().stream().flatMap(Set::stream).map(URI::create)
+                .map(uri -> "https://" + uri.getHost().toLowerCase(java.util.Locale.ROOT) +
+                        (uri.getPort() < 0 || uri.getPort() == 443 ? "" : ":" + uri.getPort()))
+                .collect(Collectors.toUnmodifiableSet());
     }
+
+    public boolean acceptsOrigin(String origin) { return origin != null && origins.contains(origin); }
 
     private static IllegalArgumentException invalid() {
         return new IllegalArgumentException("Invalid public client registration");
@@ -41,7 +48,7 @@ public final class PublicClientRegistry {
         return callbacks.containsKey(id);
     }
 
-    boolean accepts(String id, String redirect) {
+    public boolean accepts(String id, String redirect) {
         return callbacks.getOrDefault(id, Set.of()).contains(redirect);
     }
 }

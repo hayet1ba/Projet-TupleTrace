@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Run from the checkout root on a dedicated GitHub-hosted Ubuntu runner.
 # Historical contract: Flyway 11.20.3 -> 13.13.0, migrations V1-V8.
-# Before adding OAuth or business migrations, isolate V1-V8 or revise this scenario.
 set -Eeuo pipefail
 set +x
 umask 077
@@ -49,6 +48,24 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# Extract the tracked blobs verbatim (also works in a shallow checkout).
+# The manifest pins the exact historical files reviewed at e9913d8.
+historical="$tmp/historical"
+mkdir "$historical"
+while read -r expected name; do
+    git show "HEAD:db/migration/$name" > "$historical/$name"
+    actual=$(git hash-object "$historical/$name")
+    [[ $actual == "$expected" ]] || fail "Changed historical migration: $name"
+done <<'HISTORICAL'
+a4f8adbc1849391264353a963ddd8d30ce38dca5 V1__organizations_users_roles.sql
+efb3d906317da1c6dce70e839cf3a69862298907 V2__signing_key_versions.sql
+b16e7b958708c38063e2a9a56744bfb12817fdfe V3__audit_chain.sql
+2533d78dd8c7519e35f2930ce91f9e204cd61c03 V4__paseto_access_keys.sql
+2ce35668c195223a8a7239e287fa358a7a9173cb V5__password_credentials.sql
+a9056c4b6019b2ed9edafa5bcf05eb4ec76556fc V6__revoked_access_tokens.sql
+77f867379937ab74d7eb2cd03416a33219ef44c9 V7__totp.sql
+f485fc17c1ff139ea759b459e901e6c2c9ddc7ac V8__historical_audit_membership.sql
+HISTORICAL
 stage=postgres-startup
 "${compose[@]}" up -d --wait --wait-timeout 120
 binding=$("${compose[@]}" port db 5432)
@@ -74,7 +91,7 @@ fw() {
     local version=$1 goal=$2
     local -a overrides=()
     if [[ $version == 11.20.3 ]]; then overrides+=("-Dflyway.version=$version"); fi
-    sh ./mvnw -B -ntp -pl db "${overrides[@]}" "org.flywaydb:flyway-maven-plugin:$version:$goal"
+    sh ./mvnw -B -ntp -pl db "${overrides[@]}" "-Dflyway.locations=filesystem:$historical" "org.flywaydb:flyway-maven-plugin:$version:$goal"
 }
 # Check the actual plugin dependency resolution for each invocation mode.
 for version in 11.20.3 13.13.0; do

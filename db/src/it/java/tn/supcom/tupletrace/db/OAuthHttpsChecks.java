@@ -1,0 +1,266 @@
+package tn.supcom.tupletrace.db;
+
+import jakarta.json.Json;
+import jakarta.json.JsonObject;
+import tn.supcom.tupletrace.security.PasswordAccounts;
+import tn.supcom.tupletrace.security.TotpFactor;
+import tn.supcom.tupletrace.security.oauth.OAuthSecret;
+import tn.supcom.tupletrace.security.oauth.Pkce;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
+import java.io.StringReader;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.*;
+import java.nio.file.Path;
+import java.security.KeyStore;
+import java.security.SecureRandom;
+import java.sql.*;
+import java.time.*;
+import java.util.*;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Runs on the first (production-profile) CI deployment, before the legacy loopback checks. */
+public final class OAuthHttpsChecks {
+    private static final String BASE = "https://localhost:8443/api";
+    private static final String CALLBACK = "https://client.example.invalid/oauth/callback";
+    private final HttpClient http;
+    private final Connection db;
+    private final String state = OAuthSecret.generate().value();
+    private final String verifier = OAuthSecret.generate().value();
+    private final UUID user = UUID.randomUUID();
+    private final String email = user + "@example.invalid";
+    private final String password = UUID.randomUUID().toString();
+    private String cookie;
+
+    private OAuthHttpsChecks(Connection db, HttpClient http) { this.db = db; this.http = http; }
+
+    public static void main(String[] args) throws Exception {
+        var trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        trust.init(KeyStore.getInstance(Path.of(args[0]).toFile(), (char[]) null));
+        var tls = SSLContext.getInstance("TLS");
+        tls.init(null, trust.getTrustManagers(), null);
+        var http = HttpClient.newBuilder().sslContext(tls).connectTimeout(Duration.ofSeconds(5))
+                .followRedirects(HttpClient.Redirect.NEVER).build();
+        try (var db = DriverManager.getConnection(System.getenv("TT_JDBC_URL"), "tt_migrator",
+                System.getenv("TT_MIGRATION_PASSWORD")); var q = db.createStatement();
+             var rows = q.executeQuery("SELECT current_database(),current_user")) {
+            assertTrue(rows.next() && "tupletrace_test".equals(rows.getString(1)) && "tt_migrator".equals(rows.getString(2)));
+            new OAuthHttpsChecks(db, http).verify();
+        }
+    }
+
+    private static String form(Map<String,String> p) {
+        return p.entrySet().stream().map(e -> URLEncoder.encode(e.getKey(), UTF_8) + "=" +
+                URLEncoder.encode(e.getValue(), UTF_8)).collect(Collectors.joining("&"));
+    }
+
+    private HttpResponse<String> send(String path, Map<String,String> fields, String bearer, int expected) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create(BASE + path)).timeout(Duration.ofSeconds(15));
+        if (fields != null) b.header("Content-Type","application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(form(fields)));
+        if (path.equals("/oauth/token")) b.header("Origin","https://client.example.invalid");
+        if (bearer != null) b.header("Authorization", "Bearer " + bearer);
+        if (cookie != null && path.equals("/oauth/interaction")) b.header("Cookie", cookie);
+        var response = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(expected, response.statusCode(), path.split("\\?",2)[0]);
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElse(""));
+        if (path.equals("/oauth/token")) assertEquals("https://client.example.invalid",
+                response.headers().firstValue("Access-Control-Allow-Origin").orElse(""));
+        return response;
+    }
+
+    private static JsonObject json(HttpResponse<String> res) {
+        try (var reader = Json.createReader(new StringReader(res.body()))) { return reader.readObject(); }
+    }
+
+    private static String location(HttpResponse<String> res) { return res.headers().firstValue("Location").orElseThrow(); }
+    private static String csrf(HttpResponse<String> page) {
+        var matcher = Pattern.compile("name=csrf value=\"([A-Za-z0-9_-]{43})\"").matcher(page.body());
+        assertTrue(matcher.find(), "Missing server form");
+        return matcher.group(1);
+    }
+
+    private String start() throws Exception {
+        var params = Map.of("client_id","tupletrace-pwa","redirect_uri",CALLBACK,"state",state,"scope","profile",
+                "response_type","code","code_challenge_method","S256","code_challenge",Pkce.challenge(verifier));
+        var response = send("/oauth/authorize?" + form(params), null, null, 303);
+        assertEquals("/api/oauth/interaction", location(response));
+        var matches = response.headers().allValues("Set-Cookie").stream()
+                .filter(h -> h.startsWith("__Host-tt-oauth=")).toList();
+        assertEquals(1, matches.size(), "Expected exactly one OAuth interaction cookie");
+        var parts = matches.getFirst().split(";");
+        var attributes = Arrays.stream(parts).skip(1).map(String::trim)
+                .map(s -> s.toLowerCase(Locale.ROOT)).toList();
+        for (String required : List.of("secure", "httponly", "samesite=lax", "path=/", "max-age=300")) {
+            assertTrue(attributes.contains(required), "Missing OAuth cookie attribute: " + required);
+        }
+        assertFalse(attributes.stream().anyMatch(a -> a.startsWith("domain=")), "Unexpected Domain");
+        cookie = parts[0];
+        return csrf(send("/oauth/interaction", null, null, 200));
+    }
+
+    private void sql(String sql, Object... args) throws SQLException {
+        try (var q = db.prepareStatement(sql)) {
+            for (int i=0; i<args.length; i++) q.setObject(i+1, args[i]);
+            q.execute();
+        }
+    }
+
+    private void malformedRequests() throws Exception {
+        for (String origin : List.of("https://client.example.invalid","https://unknown.invalid")) {
+            var request = HttpRequest.newBuilder(URI.create(BASE + "/oauth/token"))
+                    .timeout(Duration.ofSeconds(15)).header("Origin",origin)
+                    .header("Content-Type","application/x-www-form-urlencoded")
+                    .POST(HttpRequest.BodyPublishers.ofString("code=%GG")).build();
+            var res = http.send(request,HttpResponse.BodyHandlers.ofString());
+            assertEquals(400,res.statusCode());
+            assertEquals("invalid_request",json(res).getString("error"));
+            var allowed = res.headers().firstValue("Access-Control-Allow-Origin");
+            assertEquals(origin.equals("https://client.example.invalid") ? Optional.of(origin) : Optional.empty(),allowed);
+            assertTrue(res.headers().allValues("Vary").stream().flatMap(v -> Arrays.stream(v.split(",")))
+                    .anyMatch(v -> v.strip().equalsIgnoreCase("Origin")));
+        }
+        var p = new HashMap<>(Map.of("client_id","tupletrace-pwa","redirect_uri",CALLBACK,
+                "response_type","code","code_challenge_method","S256","code_challenge",Pkce.challenge(verifier)));
+        for (String bad : List.of("é","a\rb","\u007f","x".repeat(513))) {
+            p.put("state",bad);
+            assertEquals(CALLBACK+"?error=invalid_request",location(send("/oauth/authorize?"+form(p),null,null,303)));
+        }
+    }
+
+    private void verify() throws Exception {
+        malformedRequests();
+        var org = UUID.randomUUID();
+        sql("INSERT INTO tt.organization(id,name,status) VALUES (?,'OAuth HTTPS','ACTIVE')",org);
+        sql("INSERT INTO tt.app_user(id,email,organization_id,status) VALUES (?,?,?,'ACTIVE')",user,email,org);
+        PasswordAccounts.enroll(db,user,password.toCharArray());
+        var seed = new byte[20];
+        new SecureRandom().nextBytes(seed);
+        TotpFactor.enroll(db,user,seed);
+        var preflight = HttpRequest.newBuilder(URI.create(BASE + "/auth/me"))
+                .header("Origin","https://client.example.invalid")
+                .header("Access-Control-Request-Method","GET").header("Access-Control-Request-Headers","authorization")
+                .method("OPTIONS",HttpRequest.BodyPublishers.noBody()).build();
+        var cors = http.send(preflight,HttpResponse.BodyHandlers.discarding());
+        assertEquals(204,cors.statusCode());
+        assertEquals("https://client.example.invalid",cors.headers().firstValue("Access-Control-Allow-Origin").orElse(""));
+        var legacy = HttpRequest.newBuilder(URI.create(BASE + "/auth/login?profile=isolated-development"))
+                .header("Content-Type","application/json").header("X-TT-Profile","isolated-development")
+                .POST(HttpRequest.BodyPublishers.ofString(Json.createObjectBuilder()
+                        .add("email",email).add("password",password).add("otp",TotpFactor.code(seed,
+                                Instant.now().getEpochSecond()/30)).build().toString())).build();
+        var blocked = http.send(legacy, HttpResponse.BodyHandlers.ofString());
+        assertEquals(404, blocked.statusCode());
+        assertTrue(blocked.body().isBlank());
+
+        var untrusted = send("/oauth/authorize?client_id=tupletrace-pwa&redirect_uri=https%3A%2F%2Funknown.invalid",
+                null,null,400);
+        assertTrue(untrusted.headers().firstValue("Location").isEmpty());
+        assertEquals("invalid_request",json(untrusted).getString("error"));
+        assertEquals("unsupported_grant_type",json(send("/oauth/token",Map.of("grant_type","password"),null,400))
+                .getString("error"));
+        String csrf = start();
+        var denied = send("/oauth/interaction",Map.of("csrf",csrf,"action","deny"),null,303);
+        assertTrue(location(denied).equals(CALLBACK+"?error=access_denied&state="+state));
+
+        csrf = start();
+        var saved = cookie;
+        cookie = null;
+        send("/oauth/interaction",Map.of("csrf",csrf,"action","allow"),null,400);
+        cookie = saved;
+        send("/oauth/interaction",Map.of("csrf","incorrect","action","deny"),null,403);
+        Map<String,String> login = new HashMap<>(Map.of("csrf",csrf,"action","login","email",email,
+                "password",UUID.randomUUID().toString()));
+        send("/oauth/interaction",login,null,401);
+        login.put("password",password);
+        send("/oauth/interaction",login,null,202);
+        long counter = Instant.now().getEpochSecond()/30;
+        var plausible = new HashSet<String>();
+        for (long step=counter-2; step<=counter+2; step++) plausible.add(TotpFactor.code(seed,step));
+        String wrong = "000000";
+        while (plausible.contains(wrong)) wrong = String.format(Locale.ROOT,"%06d",Integer.parseInt(wrong)+1);
+        login.put("otp",wrong);
+        send("/oauth/interaction",login,null,401);
+        login.put("otp",TotpFactor.code(seed,Instant.now().getEpochSecond()/30));
+        send("/oauth/interaction",login,null,303);
+        send("/oauth/interaction",Map.of("csrf",csrf,"action","allow"),null,403);
+        var consent = csrf(send("/oauth/interaction",null,null,200));
+        var callback = location(send("/oauth/interaction",Map.of("csrf",consent,"action","allow"),null,303));
+        assertTrue(callback.startsWith(CALLBACK+"?code=") && callback.endsWith("&state="+state));
+        send("/oauth/interaction",Map.of("csrf",consent,"action","allow"),null,400);
+        String code = callback.substring(callback.indexOf("?code=")+6,callback.indexOf("&state="));
+        var exchange = new HashMap<>(Map.of("grant_type","authorization_code","client_id","tupletrace-pwa",
+                "redirect_uri",CALLBACK,"code",code,"code_verifier",OAuthSecret.generate().value()));
+        assertEquals("invalid_grant", json(send("/oauth/token",exchange,null,400)).getString("error"));
+        exchange.put("code_verifier",verifier);
+        rollbackAtCommit(exchange);
+        checkStoredExchange(false,false);
+        var issued = send("/oauth/token",exchange,null,200);
+        checkStoredExchange(true,false);
+        var token = json(issued);
+        assertEquals("Bearer",token.getString("token_type"));
+        assertEquals("profile",token.getString("scope"));
+        assertTrue(token.getInt("expires_in") > 0 && token.getInt("expires_in") <= 900);
+        String bearer = token.getString("access_token");
+        assertTrue(bearer.startsWith("v4.public."));
+        assertEquals(user.toString(),json(send("/auth/me",null,bearer,200)).getString("id"));
+        send("/organizations/"+org,null,bearer,403);
+        send("/auth/factor/revoke",Map.of(),bearer,403);
+        try (var q = db.prepareStatement("SELECT count(*) FROM tt.audit_event WHERE event_type='OAUTH_TOKEN_ISSUED' "
+                + "AND actor_id=? AND correlation_id=?")) {
+            q.setObject(1,user);
+            q.setObject(2,UUID.fromString(issued.headers().firstValue("X-Correlation-ID").orElseThrow()));
+            try (var rows = q.executeQuery()) { assertTrue(rows.next()); assertEquals(1,rows.getInt(1)); }
+        }
+        assertEquals("invalid_grant",json(send("/oauth/token",exchange,null,400)).getString("error"));
+        checkStoredExchange(true,true);
+        send("/auth/me",null,bearer,401);
+    }
+
+    private void checkStoredExchange(boolean consumed, boolean revoked) throws SQLException {
+        try (var q = db.prepareStatement("""
+                SELECT c.consumed_at IS NOT NULL,c.token_id IS NOT NULL,c.token_expiry IS NOT NULL,
+                       r.token_id IS NOT NULL, r.expires_at IS NOT DISTINCT FROM c.token_expiry
+                FROM tt.oauth_interaction i JOIN tt.oauth_code c ON c.interaction_id=i.id
+                LEFT JOIN tt.revoked_access_token r ON r.token_id=c.token_id
+                WHERE i.subject=? AND i.state=?
+                """)) {
+            q.setObject(1,user);
+            q.setString(2,state);
+            try (var rows = q.executeQuery()) {
+                assertTrue(rows.next());
+                for (int i=1; i<=3; i++) assertEquals(consumed,rows.getBoolean(i));
+                assertEquals(revoked,rows.getBoolean(4));
+                if (revoked) assertTrue(rows.getBoolean(5));
+                assertFalse(rows.next());
+            }
+        }
+    }
+
+    private void rollbackAtCommit(Map<String,String> exchange) throws Exception {
+        // A deferred trigger fails only at transaction completion, after signing and audit.
+        sql("CREATE FUNCTION tt.ci_oauth_rollback() RETURNS trigger LANGUAGE plpgsql AS $$ "
+                + "BEGIN RAISE EXCEPTION 'CI rollback'; END $$");
+        try {
+            sql("CREATE CONSTRAINT TRIGGER ci_oauth_rollback AFTER INSERT ON tt.audit_event "
+                    + "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.event_type='OAUTH_TOKEN_ISSUED') "
+                    + "EXECUTE FUNCTION tt.ci_oauth_rollback()");
+            try {
+                var response = send("/oauth/token",exchange,null,503);
+                var failed = json(response);
+                try (var q = db.prepareStatement("SELECT count(*) FROM tt.audit_event WHERE correlation_id=?")) {
+                    q.setObject(1,UUID.fromString(response.headers().firstValue("X-Correlation-ID").orElseThrow()));
+                    try (var rows = q.executeQuery()) { assertTrue(rows.next()); assertEquals(0,rows.getInt(1)); }
+                }
+                assertEquals(Set.of("error"),failed.keySet());
+                assertEquals("temporarily_unavailable",failed.getString("error"));
+            } finally { sql("DROP TRIGGER ci_oauth_rollback ON tt.audit_event"); }
+        } finally { sql("DROP FUNCTION tt.ci_oauth_rollback()"); }
+    }
+}

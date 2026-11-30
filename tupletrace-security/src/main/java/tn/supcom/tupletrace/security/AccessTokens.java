@@ -1,9 +1,11 @@
 package tn.supcom.tupletrace.security;
 
+import tn.supcom.tupletrace.security.oauth.OAuthScopes;
 import javax.sql.DataSource;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
@@ -15,7 +17,11 @@ import java.util.function.Supplier;
 
 /** Services internes pour le périmètre des jetons d'accès de la plateforme. */
 public final class AccessTokens {
-    public record Identity(UUID subject, UUID tokenId, Instant expiresAt, UUID organization, TotpFactor.Proof proof) {}
+    public record Identity(UUID subject, UUID tokenId, Instant expiresAt, UUID organization, TotpFactor.Proof proof, String oauthScope) {
+        public Identity(UUID subject, UUID tokenId, Instant expiresAt, UUID organization, TotpFactor.Proof proof) {
+            this(subject, tokenId, expiresAt, organization, proof, null);
+        }
+    }
 
     private static final String SELECT = """
             SELECT key_id FROM tt.signing_key_version
@@ -46,27 +52,48 @@ public final class AccessTokens {
     }
 
     public String issue(UUID subject, UUID organization, TotpFactor.Proof proof) throws SQLException, IOException, GeneralSecurityException {
+        try (var connection = database.getConnection()) {
+            return sign(connection, subject, organization, proof, null);
+        }
+    }
+
+    public String issueOAuth(Connection connection, UUID subject, UUID organization, TotpFactor.Proof proof, String scope)
+            throws SQLException, IOException, GeneralSecurityException {
+        if (organization == null || (scope != null && !OAuthScopes.canonical(scope))) throw TokenProfile.invalid();
+        return sign(connection, subject, organization, proof, scope == null ? "" : scope);
+    }
+
+    private String sign(Connection connection, UUID subject, UUID organization, TotpFactor.Proof proof, String scope)
+            throws SQLException, IOException, GeneralSecurityException {
         Instant now = clock.instant();
-        try (var connection = database.getConnection();
-             var query = connection.prepareStatement(SELECT + "status='ACTIVE'"); var rows = query.executeQuery()) {
+        try (var query = connection.prepareStatement(SELECT + "status='ACTIVE'"); var rows = query.executeQuery()) {
             if (!rows.next()) throw new IllegalStateException("No active access key");
             UUID kid = rows.getObject(1, UUID.class);
-            return profile.issue(subject, organization, now, kid, keys.signingKey(kid), proof);
+            return profile.issue(subject, organization, now, kid, keys.signingKey(kid), proof, scope);
         }
     }
 
     public Identity verify(String token) throws SQLException, IOException, GeneralSecurityException {
         UUID kid = TokenProfile.keyId(token);
-        try (var connection = database.getConnection();
-             var query = connection.prepareStatement(SELECT + USABLE + " AND key_id=?")) {
+        try (var connection = database.getConnection()) {
+            return verify(connection, token, kid);
+        }
+    }
+
+    /** The caller owns the connection, including any ambient JTA transaction. */
+    public Identity verify(Connection connection, String token) throws SQLException, IOException, GeneralSecurityException {
+        return verify(connection, token, TokenProfile.keyId(token));
+    }
+
+    private Identity verify(Connection connection, String token, UUID kid) throws SQLException, IOException, GeneralSecurityException {
+        try (var query = connection.prepareStatement(SELECT + USABLE + " AND key_id=?")) {
             query.setObject(1, kid);
             try (var rows = query.executeQuery()) {
                 if (!rows.next()) throw TokenProfile.invalid();
             }
         }
         var identity = profile.verify(token, kid, keys.publicKey(kid), clock.instant());
-        try (var connection = database.getConnection();
-             var query = connection.prepareStatement("SELECT 1 FROM tt.revoked_access_token WHERE token_id=?")) {
+        try (var query = connection.prepareStatement("SELECT 1 FROM tt.revoked_access_token WHERE token_id=?")) {
             query.setObject(1, identity.tokenId());
             try (var rows = query.executeQuery()) {
                 if (rows.next()) throw TokenProfile.invalid();
