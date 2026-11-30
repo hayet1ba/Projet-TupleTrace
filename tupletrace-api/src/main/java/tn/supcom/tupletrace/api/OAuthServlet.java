@@ -170,13 +170,9 @@ public class OAuthServlet extends HttpServlet {
     }
 
     private static void cookie(HttpServletResponse res, String value, int age) {
-        var cookie = new Cookie(COOKIE, value);
-        cookie.setPath("/");
-        cookie.setHttpOnly(true);
-        cookie.setSecure(true);
-        cookie.setMaxAge(age);
-        cookie.setAttribute("SameSite", "Lax");
-        res.addCookie(cookie);
+        // Only a server-generated UUID and base64url binding, or the empty deletion value.
+        res.addHeader("Set-Cookie", COOKIE + "=" + value + "; Path=/; Max-Age=" + age
+                + "; Secure; HttpOnly; SameSite=Lax");
     }
 
     private static Map<String,List<String>> body(HttpServletRequest req) throws IOException {

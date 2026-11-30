@@ -91,10 +91,17 @@ public final class OAuthHttpsChecks {
                 "response_type","code","code_challenge_method","S256","code_challenge",Pkce.challenge(verifier));
         var response = send("/oauth/authorize?" + form(params), null, null, 303);
         assertEquals("/api/oauth/interaction", location(response));
-        var header = response.headers().firstValue("Set-Cookie").orElseThrow();
-        var attributes = header.toLowerCase(Locale.ROOT);
-        assertTrue(attributes.contains("secure") && attributes.contains("httponly") && attributes.contains("samesite=lax"));
-        cookie = header.split(";",2)[0];
+        var matches = response.headers().allValues("Set-Cookie").stream()
+                .filter(h -> h.startsWith("__Host-tt-oauth=")).toList();
+        assertEquals(1, matches.size(), "Expected exactly one OAuth interaction cookie");
+        var parts = matches.getFirst().split(";");
+        var attributes = Arrays.stream(parts).skip(1).map(String::trim)
+                .map(s -> s.toLowerCase(Locale.ROOT)).toList();
+        for (String required : List.of("secure", "httponly", "samesite=lax", "path=/", "max-age=300")) {
+            assertTrue(attributes.contains(required), "Missing OAuth cookie attribute: " + required);
+        }
+        assertFalse(attributes.stream().anyMatch(a -> a.startsWith("domain=")), "Unexpected Domain");
+        cookie = parts[0];
         return csrf(send("/oauth/interaction", null, null, 200));
     }
 
