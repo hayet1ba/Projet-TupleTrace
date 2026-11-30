@@ -19,6 +19,12 @@ public class AccountDirectory {
     @Resource(lookup = "java:/jdbc/TupleTraceDS")
     private DataSource database;
 
+    tn.supcom.tupletrace.security.VerifiedAccount.Membership loginMembership(UUID user) throws SQLException {
+        var member = active(user);
+        return member == null ? null : new tn.supcom.tupletrace.security.VerifiedAccount.Membership(
+                member.organization(), member.privileged() || member.factor() != null);
+    }
+
     Membership active(UUID user) throws SQLException {
         try (var con = database.getConnection(); var query = con.prepareStatement("""
                 SELECT o.id, o.name, roles.privileged, f.factor_id, f.active, roles.groups

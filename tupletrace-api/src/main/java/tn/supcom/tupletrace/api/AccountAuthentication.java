@@ -8,6 +8,7 @@ import jakarta.security.enterprise.authentication.mechanism.http.HttpMessageCont
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import tn.supcom.tupletrace.security.AccessTokens;
+import tn.supcom.tupletrace.security.oauth.OAuthScopes;
 
 import java.io.IOException;
 import java.security.GeneralSecurityException;
@@ -24,6 +25,11 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
         response.setHeader(RequestCorrelation.HEADER, RequestCorrelation.current(request).toString());
         String path = request.getRequestURI().substring(request.getContextPath().length());
         if (context.isProtected() || path.startsWith("/api/auth/")) response.setHeader("Cache-Control", "no-store");
+        if (!context.isProtected() && path.startsWith("/api/oauth/")) {
+            response.setHeader("Cache-Control", "no-store");
+            return context.doNothing(); // The public token endpoint handles OAuth client authentication errors.
+        }
+        if (OAuthCors.resource(path)) OAuthCors.responseHeaders(request, response);
         var headers = request.getHeaders("Authorization");
         if (!headers.hasMoreElements()) {
             return context.isProtected() ? unauthorized(response) : context.doNothing();
@@ -38,12 +44,19 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
                 } catch (IllegalArgumentException invalidToken) {
                     return unauthorized(response);
                 }
+                if (token.oauthScope() == null && !LoginResource.legacyEnabled(System.getenv("TT_PROFILE"),
+                        request.getRemoteAddr(), request.getLocalAddr())) return unauthorized(response);
                 if (token.organization() == null) return unauthorized(response);
                 var member = directory.active(token.subject());
                 if (member == null || !member.organization().equals(token.organization())) return unauthorized(response);
                 var proof = token.proof();
                 if (proof == null && (member.privileged() || member.factor() != null)) return unauthorized(response);
                 if (proof != null && (!member.confirmed() || !proof.factor().equals(member.factor()))) return unauthorized(response);
+                if (!scopeAllows(token.oauthScope(), request.getMethod(), path)) {
+                    response.setStatus(403);
+                    response.setHeader("WWW-Authenticate", "Bearer error=\"insufficient_scope\"");
+                    return AuthenticationStatus.SEND_FAILURE;
+                }
                 request.setAttribute(AccessTokens.Identity.class.getName(), token);
                 request.setAttribute(AccountDirectory.Membership.class.getName(), member);
                 return context.notifyContainerAboutLogin(member.principal(), member.groups());
@@ -54,6 +67,13 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
             response.setHeader("Cache-Control", "no-store");
             return AuthenticationStatus.SEND_FAILURE;
         }
+    }
+
+    static boolean scopeAllows(String scope, String method, String path) {
+        if (scope == null) return true; // Existing IAM tokens.
+        if ("POST".equals(method)) return "/api/auth/logout".equals(path) ||
+                (OAuthScopes.revokeFactor(scope) && "/api/auth/factor/revoke".equals(path));
+        return OAuthScopes.profile(scope) && "GET".equals(method) && "/api/auth/me".equals(path);
     }
 
     private static AuthenticationStatus unauthorized(HttpServletResponse response) {

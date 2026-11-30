@@ -76,6 +76,39 @@ class OAuthRequestsTest {
             assertThrows(IllegalArgumentException.class, () -> new PublicClientRegistry(Map.of(CLIENT,Set.of(uri))));
     }
 
+    @Test void stateAcceptsExactlyPrintableAsciiUpTo512Characters() {
+        var p = authorization();
+        String printable = java.util.stream.IntStream.rangeClosed(32,126)
+                .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append).toString();
+        for (String state : List.of(" ", printable, "~".repeat(512))) {
+            p.put("state",List.of(state));
+            assertEquals(state,OAuthRequests.authorize(clients,p).state());
+            assertEquals(state,OAuthRequests.responseState(p));
+        }
+        for (String state : List.of("", "x".repeat(513), "\0", "\r", "\n", "\t", "\u007f", "é", "😀")) {
+            p.put("state",List.of(state));
+            rejected(INVALID_REQUEST, () -> OAuthRequests.authorize(clients,p));
+            assertNull(OAuthRequests.responseState(p));
+        }
+        p.put("state",List.of("one","two"));
+        assertNull(OAuthRequests.responseState(p));
+    }
+
+    @Test void registeredClientAndCallbackRespectStorageBounds() {
+        String id = "a".repeat(128);
+        String prefix = "https://pwa.invalid/";
+        String callback = prefix + "a".repeat(2048-prefix.length());
+        var registry = new PublicClientRegistry(Map.of(id,Set.of(callback)));
+        var p = authorization();
+        p.put("client_id",List.of(id));
+        p.put("redirect_uri",List.of(callback));
+        assertEquals(callback,OAuthRequests.authorize(registry,p).redirectUri());
+        assertThrows(IllegalArgumentException.class, () -> new PublicClientRegistry(Map.of(id+"a",Set.of(callback))));
+        for (String invalid : List.of(callback+"a", prefix+"é",prefix+"a b",prefix+"a\nb")) {
+            assertThrows(IllegalArgumentException.class, () -> new PublicClientRegistry(Map.of(id,Set.of(invalid))));
+        }
+    }
+
     @Test void enforcesResponseTypeScopeAndState() {
         var p = authorization();
         p.put("roles", List.of("ADMINISTRATEUR"));
@@ -91,6 +124,18 @@ class OAuthRequestsTest {
         rejected(INVALID_REQUEST, () -> OAuthRequests.authorize(clients,p));
         p.put("response_type", List.of("token"));
         rejected(UNSUPPORTED_RESPONSE_TYPE, () -> OAuthRequests.authorize(clients,p));
+    }
+
+    @Test void validatesAndCanonicalizesOnlyRequestedScopes() {
+        var p = authorization();
+        for (String scope : List.of("mfa:revoke profile","profile mfa:revoke")) {
+            p.put("scope",List.of(scope));
+            assertEquals("mfa:revoke profile",OAuthRequests.authorize(clients,p).scope());
+        }
+        for (String invalid : List.of("profile profile","ADMINISTRATEUR","profile  mfa:revoke"," profile")) {
+            p.put("scope",List.of(invalid));
+            rejected(INVALID_SCOPE, () -> OAuthRequests.authorize(clients,p));
+        }
     }
 
     @Test void validatesExchangeWithoutIssuingAnything() {

@@ -32,6 +32,16 @@ class TokenProfileTest {
     private EdECPublicKey publicKey() { return (EdECPublicKey) key.getPublic(); }
 
     @Test
+    void signedScopeDistinguishesLegacyEmptyAndProfile() throws Exception {
+        for (String scope : new String[]{null, "", "profile", "mfa:revoke", "mfa:revoke profile"}) {
+            String token = profile.issue(sub, UUID.randomUUID(), NOW, kid, privateKey(), null, scope);
+            assertEquals(scope, profile.verify(token,kid,publicKey(),NOW).oauthScope());
+        }
+        String invalid = profile.issue(sub,UUID.randomUUID(),NOW,kid,privateKey(),null,"admin");
+        assertThrows(IllegalArgumentException.class, () -> profile.verify(invalid,kid,publicKey(),NOW));
+    }
+
+    @Test
     void acceptsCurrentTokenAndRejectsTampering() throws Exception {
         String token = profile.issue(sub, NOW, kid, privateKey());
         assertEquals(kid, TokenProfile.keyId(token));

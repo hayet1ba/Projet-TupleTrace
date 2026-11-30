@@ -7,6 +7,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.io.TempDir;
 import org.postgresql.ds.PGSimpleDataSource;
 import tn.supcom.tupletrace.security.PasswordAccounts;
+import tn.supcom.tupletrace.security.oauth.OAuthPersistenceChecks;
 
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -86,10 +87,22 @@ class PostgresIT {
 
     @Test
     void migratesEmptySchemaThenRevalidatesWithoutChanges() {
-        assertEquals(8, initialMigrations);
+        var migrations = flyway.info().all();
+        var versions = java.util.Arrays.stream(migrations).filter(m -> m.getVersion() != null)
+                .map(m -> m.getVersion().getVersion()).collect(java.util.stream.Collectors.toSet());
+        for (int i = 1; i <= 9; i++) assertTrue(versions.contains(Integer.toString(i)), "Missing V" + i);
+        assertEquals(migrations.length, initialMigrations);
+        for (var migration : migrations) assertTrue(migration.getState().isResolved() && migration.getState().isApplied());
         flyway.validate();
         assertEquals(0, flyway.migrate().migrationsExecuted);
-        assertEquals(8, flyway.info().applied().length);
+        assertEquals(initialMigrations, flyway.info().applied().length);
+    }
+
+    @Test
+    void oauthPersistenceOnDisposablePostgres() throws Exception {
+        try (var admin = migrator()) {
+            new OAuthPersistenceChecks(this::application, admin).verify();
+        }
     }
 
     @Test

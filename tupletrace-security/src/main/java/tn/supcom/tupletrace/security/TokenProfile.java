@@ -1,6 +1,7 @@
 package tn.supcom.tupletrace.security;
 
 import jakarta.json.Json;
+import tn.supcom.tupletrace.security.oauth.OAuthScopes;
 import jakarta.json.stream.JsonParser;
 
 import java.io.StringReader;
@@ -44,9 +45,15 @@ final class TokenProfile {
 
     String issue(UUID subject, UUID organization, Instant now, UUID kid, EdECPrivateKey key, TotpFactor.Proof proof)
             throws GeneralSecurityException {
+        return issue(subject, organization, now, kid, key, proof, null);
+    }
+
+    String issue(UUID subject, UUID organization, Instant now, UUID kid, EdECPrivateKey key, TotpFactor.Proof proof,
+                 String scope) throws GeneralSecurityException {
         var payload = Json.createObjectBuilder().add("iss", issuer).add("aud", audience)
                 .add("sub", subject.toString()).add("iat", now.toString()).add("nbf", now.toString())
                 .add("exp", now.plus(LIFETIME).toString()).add("jti", UUID.randomUUID().toString());
+        if (scope != null) payload.add("scope", scope);
         if (organization != null) payload.add("org", organization.toString());
         if (proof != null) {
             if (organization == null) throw invalid();
@@ -83,7 +90,7 @@ final class TokenProfile {
         } catch (GeneralSecurityException | RuntimeException failure) {
             throw invalid();
         }
-        var fields = strings(payload, CLAIMS, Set.of("org", "amr", "auth_time", "factor_id"));
+        var fields = strings(payload, CLAIMS, Set.of("org", "amr", "auth_time", "factor_id", "scope"));
         if (!issuer.equals(fields.get("iss")) || !audience.equals(fields.get("aud"))) throw invalid();
         try {
             Instant issued = Instant.parse(fields.get("iat"));
@@ -98,8 +105,10 @@ final class TokenProfile {
                 if (time.isAfter(issued)) throw invalid();
                 proof = new TotpFactor.Proof(uuid(fields.get("factor_id")), time);
             }
+            String scope = fields.get("scope");
+            if (scope != null && (!fields.containsKey("org") || !OAuthScopes.canonical(scope))) throw invalid();
             return new AccessTokens.Identity(uuid(fields.get("sub")), uuid(fields.get("jti")), end,
-                    fields.containsKey("org") ? uuid(fields.get("org")) : null, proof);
+                    fields.containsKey("org") ? uuid(fields.get("org")) : null, proof, scope);
         } catch (DateTimeException failure) {
             throw invalid();
         }

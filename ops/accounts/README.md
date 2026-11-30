@@ -1,6 +1,33 @@
 # Authentification des comptes TupleTrace
 
-## Connexion et accès HTTPS
+## Serveur OAuth et client React/PWA
+
+Le WAR est déployé à la racine. Configurer `TT_OAUTH_CALLBACKS` au démarrage de WildFly avec les URI HTTPS complètes autorisées pour `tupletrace-pwa`, séparées par des espaces. Une configuration vide ferme les inscriptions. Le client est public. L'émetteur et l'audience PASETO sont les valeurs serveur existantes `TT_TOKEN_ISSUER` et `TT_TOKEN_AUDIENCE`.
+
+1. React génère un verifier aléatoire, le challenge S256 et un state à usage unique. Conserver temporairement verifier et state par onglet et par interaction pendant la navigation.
+2. Naviguer vers `GET /api/oauth/authorize` avec `response_type=code`, `client_id`, `redirect_uri`, `state`, `code_challenge`, `code_challenge_method=S256` et éventuellement `scope`.
+3. Le navigateur suit le 303 vers `/api/oauth/interaction`. Le serveur héberge les formulaires de connexion, MFA et consentement. Le cookie `__Host-tt-oauth` est Secure, HttpOnly, SameSite=Lax et lié à la dernière interaction ouverte dans ce navigateur. Chaque phase a son jeton CSRF. L'interaction expire après cinq minutes.
+4. Le callback reçoit `code` et `state`, ou `error` et le state valide. Vérifier le state avant l'échange, effacer les paramètres du callback et libérer les données temporaires. Une erreur sur le client ou le callback est affichée localement par le serveur.
+5. Envoyer `POST /api/oauth/token` en `application/x-www-form-urlencoded` avec `grant_type=authorization_code`, `code`, `client_id`, `redirect_uri` identique et `code_verifier`. Le code expire après 60 secondes. Utiliser un POST simple sans authentification du client. La réponse JSON contient `access_token`, `token_type=Bearer`, `expires_in` en secondes et le scope accordé lorsqu'il existe. Un rejeu correctement lié révoque le jeton associé. Après une réponse perdue, recommencer une autorisation.
+6. Garder l'access token en mémoire et envoyer `Authorization: Bearer …` aux ressources autorisées. Exclure OAuth et IAM du cache du Service Worker. Ne pas collecter les corps, cookies, en-têtes d'autorisation ou URL de callback dans la télémétrie.
+
+Le scope `profile` ouvre `GET /api/auth/me`. Le scope distinct `mfa:revoke` ouvre `POST /api/auth/factor/revoke` sous réserve de la preuve MFA récente exigée par l'IAM. Combiner les scopes avec une espace. Sans scope, seul `POST /api/auth/logout` est disponible. Le contrôle des scopes précède les contrôles RBAC/ABAC. Ces scopes n'ouvrent aucune API métier. Les réponses OAuth portent `Cache-Control: no-store` et `Pragma: no-cache`. CORS autorise les origines HTTPS enregistrées pour l'échange et les appels Bearer documentés.
+
+### Confiance, rétention et préparation de la production
+
+Le paramètre `state` contient de 1 à 512 caractères ASCII imprimables (espace à tilde inclus). Une valeur absente, dupliquée ou invalide ne doit pas être renvoyée au callback. Le registre Java vérifie l’URI HTTPS exacte avant l’écriture. La contrainte SQL sur l’URI constitue un contrôle de forme supplémentaire.
+
+Les fonctions OAuth appartiennent à `tt_migrator`. Le rôle `tt_app` reçoit uniquement les droits d’exécution nécessaires. La fonction interne `oauth_member` reste inaccessible à ce rôle. Le serveur est responsable du registre des callbacks et de la provenance des preuves IAM. Les contraintes SQL contrôlent la forme et les transitions. `oauth_attach` accepte les identifiants techniques fournis par le serveur pour un code consommé encore sans jeton associé. Elle ne vérifie ni la signature PASETO ni l’identité de la transaction ayant consommé le code. L’appelant de confiance doit effectuer consommation, signature, association et audit sur la même connexion enrôlée. Isoler les identifiants de `tt_app` des clients et des composants non autorisés.
+
+Avant ouverture au trafic public, limiter la cadence de création des interactions sur `/authorize` et fixer un budget de stockage. Mettre en place et superviser une purge par lots bornés, en ignorant les lignes verrouillées. Une interaction expirée sans code peut être supprimée. Pour une interaction émise, tenir compte de l’expiration propre du code et de la suppression en cascade. Garder un code consommé et son association au moins jusqu’à l’expiration du jeton, prolongée de la fenêtre de détection du rejeu retenue pour le déploiement. V9 ne lance aucune purge automatique.
+
+## Compatibilité temporaire du login JSON
+
+Le profil de production par défaut ferme le login direct et refuse les anciens Bearer sans scope OAuth. Pour les fixtures et le développement local isolé, démarrer le serveur avec `TT_PROFILE=isolated-development` et le lier à la boucle locale, sans proxy public. L'adresse du pair et celle du listener doivent toutes deux être locales. Après migration du client de Hayet, retirer cette exception, son entrée dans `web.xml` et la branche d'acceptation des jetons historiques. Migrer d'abord les vérifications historiques `AccountApiChecks` vers des échanges OAuth équivalents.
+
+Un reverse proxy ou un tunnel local peut présenter une adresse de boucle locale pour une requête distante. Les deux vérifications d’adresse ne distinguent alors plus le navigateur local du pair relayé. Réserver ce profil à une machine isolée sans relais entrant et conserver le profil production derrière tout proxy partagé ou exposé.
+
+## Connexion et accès HTTPS en développement isolé
 
 `POST /api/auth/login` accepte un objet JSON de 8 192 octets au plus, avec deux chaînes obligatoires, `email` et `password`, et une chaîne facultative `otp`. Les doublons et les champs supplémentaires sont refusés. Fournir les identifiants dans le corps HTTPS. L'origine utilisée par le limiteur est celle du pair réseau observé par Undertow. Éviter toute journalisation des corps de connexion et de l'en-tête Authorization dans un proxy ou une sonde.
 
