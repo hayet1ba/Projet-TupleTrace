@@ -1,20 +1,27 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ApiError, api, apiWithStatus, setAccessToken, setUnauthenticatedHandler } from '../api/client';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { API_BASE } from '../api/base';
+import { ApiError, api, setAccessToken, setUnauthenticatedHandler } from '../api/client';
 import type { Role, SessionUser } from '../api/types';
 import { MOCK_USERS, USE_MOCK_AUTH } from '../mocks/data';
 import { BACKEND_ROLES, PRIVILEGED } from './roles';
+import { beginAuthorization, tokenRequestBody, type OAuthScope } from './pkce';
+import { goTo } from './redirect';
 import { decodeClaims } from './token';
 
-export interface Credentials { email: string; password: string; otp?: string; mockRole?: Role }
-export type LoginOutcome = 'ok' | 'otp_required';
 const STRONG_WINDOW_MS = 5 * 60 * 1000; // ré-authentification ≤ 5 min (triptyque 2)
 
 interface AuthState {
   user: SessionUser | null;
   notice: string | null;
-  login: (c: Credentials) => Promise<LoginOutcome>;
-  reauth: (password: string, otp: string) => Promise<void>;
+  /** Mode démonstration uniquement (VITE_MOCK_AUTH=true) : aucune authentification réelle. */
+  loginMock: (role: Role) => void;
+  /** OAuth Authorization Code + PKCE : redirige vers le serveur d'autorisation (connexion, MFA, consentement). */
+  startLogin: (scopes?: OAuthScope[], returnTo?: string) => Promise<void>;
+  /** Appelé par /auth/callback : échange le code contre le jeton, puis charge les rôles. */
+  completeLogin: (code: string, verifier: string, redirectUri: string) => Promise<void>;
   isStrong: () => boolean;
+  /** Le jeton courant porte-t-il ce scope ? (le serveur reste l'autorité) */
+  hasScope: (scope: OAuthScope) => boolean;
   logout: () => Promise<void>;
 }
 const AuthContext = createContext<AuthState | null>(null);
@@ -26,25 +33,46 @@ async function purgeClientCaches() {
   }
 }
 
-/** Contrat backend : POST /api/auth/login {email, password, otp?} -> 200 {access_token} | 202 {next:'totp'}. */
-async function requestToken(email: string, password: string, otp?: string): Promise<string | null> {
-  const r = await apiWithStatus<{ access_token?: string }>('/auth/login', {
-    method: 'POST',
-    body: JSON.stringify(otp ? { email, password, otp } : { email, password }),
-  });
-  if (r.status === 202) return null;
-  if (!r.body.access_token) throw new ApiError('server', r.status, 'Réponse de connexion invalide.');
-  return r.body.access_token;
+const TRACE_HEADER = 'X-Correlation-ID';
+
+/** POST /api/oauth/token (client public, form-urlencoded, sans secret). Les messages restent génériques (SR-ERR-01). */
+async function exchangeCode(code: string, verifier: string, redirectUri: string) {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/api/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      body: tokenRequestBody(code, verifier, redirectUri),
+      credentials: 'omit',
+      cache: 'no-store',
+    });
+  } catch {
+    throw new ApiError('network', 0, 'Serveur injoignable. Vérifiez votre connexion.');
+  }
+  const trace = res.headers.get(TRACE_HEADER) ?? undefined;
+  if (res.status === 400 || res.status === 401) {
+    throw new ApiError('unauthenticated', res.status, 'La demande de connexion a expiré ou a été refusée. Recommencez.', trace);
+  }
+  if (res.status === 429 || res.status === 503) {
+    throw new ApiError('rate_limited', res.status, 'Trop de demandes ou service saturé. Réessayez plus tard.', trace);
+  }
+  if (!res.ok) throw new ApiError('server', res.status, 'Erreur du serveur. Réessayez plus tard.', trace);
+  let body: { access_token?: unknown; token_type?: unknown; scope?: unknown };
+  try { body = await res.json(); } catch { body = {}; }
+  if (typeof body.access_token !== 'string' || String(body.token_type).toLowerCase() !== 'bearer') {
+    throw new ApiError('server', res.status, 'Réponse de connexion invalide.', trace);
+  }
+  return { token: body.access_token, scope: typeof body.scope === 'string' ? body.scope : '' };
 }
 
 export function AuthProvider({ children, initialUser }: { children: ReactNode; initialUser?: SessionUser }) {
   // État en mémoire : un rechargement de page déconnecte (voulu, pas de stockage de jeton).
   const [user, setUser] = useState<SessionUser | null>(initialUser ?? null);
   const [notice, setNotice] = useState<string | null>(null);
-  const email = useRef('');
+  const [scope, setScope] = useState('');
 
   const clear = useCallback((message?: string) => {
-    setAccessToken(null); setUser(null);
+    setAccessToken(null); setUser(null); setScope('');
     if (message) setNotice(message);
   }, []);
   useEffect(() => { setUnauthenticatedHandler(() => clear('Session expirée. Reconnectez-vous.')); }, [clear]);
@@ -57,33 +85,31 @@ export function AuthProvider({ children, initialUser }: { children: ReactNode; i
     return () => clearTimeout(t);
   }, [user?.expiresAt, clear]);
 
-  const finish = useCallback(async (token: string, mail: string) => {
+  const finish = useCallback(async (token: string, granted: string) => {
     const claims = decodeClaims(token);
     if (!claims) throw new ApiError('server', 200, 'Jeton reçu illisible.');
     setAccessToken(token);
-    // PROPOSITION : GET /api/auth/me {displayName, roles:[...]} n'existe pas encore côté backend.
+    // GET /api/auth/me -> {id, org, roles:[...]} ; exige le scope "profile". Pas de displayName côté serveur pour l'instant.
     let me: { displayName?: string; roles?: string[] } = {};
     try { me = await api('/auth/me'); } catch (e) { if (e instanceof ApiError && e.kind === 'unauthenticated') throw e; }
     const roles = (me.roles ?? []).map((r) => BACKEND_ROLES[r]).filter((r): r is Role => !!r);
-    email.current = mail;
+    setScope(granted);
     setNotice(null);
-    setUser({ id: claims.sub, displayName: me.displayName ?? mail, roles, expiresAt: claims.exp, strongAuthAt: claims.authTime });
+    setUser({ id: claims.sub, displayName: me.displayName ?? 'Utilisateur connecté', roles, expiresAt: claims.exp, strongAuthAt: claims.authTime });
   }, []);
 
-  const login = useCallback(async (c: Credentials): Promise<LoginOutcome> => {
-    if (USE_MOCK_AUTH) { setUser(MOCK_USERS[c.mockRole ?? 'owner']); return 'ok'; }
-    const token = await requestToken(c.email, c.password, c.otp);
-    if (!token) return 'otp_required';
-    await finish(token, c.email);
-    return 'ok';
+  const loginMock = useCallback((role: Role) => { if (USE_MOCK_AUTH) setUser(MOCK_USERS[role]); }, []);
+
+  const startLogin = useCallback(async (scopes?: OAuthScope[], returnTo?: string) => {
+    goTo(await beginAuthorization(scopes, globalThis.location.origin, returnTo, API_BASE));
+  }, []);
+
+  const completeLogin = useCallback(async (code: string, verifier: string, redirectUri: string) => {
+    const { token, scope: granted } = await exchangeCode(code, verifier, redirectUri);
+    try { await finish(token, granted); } catch (e) { setAccessToken(null); throw e; }
   }, [finish]);
 
-  const reauth = useCallback(async (password: string, otp: string) => {
-    if (USE_MOCK_AUTH) return;
-    const token = await requestToken(email.current, password, otp);
-    if (!token) throw new ApiError('unauthenticated', 401, 'Code TOTP requis.');
-    await finish(token, email.current);
-  }, [finish]);
+  const hasScope = useCallback((s: OAuthScope) => USE_MOCK_AUTH || scope.split(' ').includes(s), [scope]);
 
   // Seuls les rôles privilégiés (TOTP) sont soumis à la preuve récente.
   const isStrong = useCallback(() => {
@@ -91,13 +117,19 @@ export function AuthProvider({ children, initialUser }: { children: ReactNode; i
     return user.strongAuthAt !== undefined && Date.now() - user.strongAuthAt <= STRONG_WINDOW_MS;
   }, [user]);
 
+  // Purge locale TOUJOURS effectuée ; mais on distingue une révocation serveur confirmée d'un simple oubli local.
   const logout = useCallback(async () => {
-    try { if (!USE_MOCK_AUTH) await api('/auth/logout', { method: 'POST' }); } catch { /* on purge quand même */ }
-    clear();
+    let revoked = true;
+    try { if (!USE_MOCK_AUTH) await api('/auth/logout', { method: 'POST' }); }
+    catch (e) { revoked = e instanceof ApiError && e.kind === 'unauthenticated'; } // 401 : jeton déjà invalide
+    clear(revoked ? undefined : 'Déconnecté sur cet appareil, mais le serveur n’a pas confirmé la révocation du jeton. Il expirera de lui-même.');
     await purgeClientCaches();
   }, [clear]);
 
-  const value = useMemo(() => ({ user, notice, login, reauth, isStrong, logout }), [user, notice, login, reauth, isStrong, logout]);
+  const value = useMemo(
+    () => ({ user, notice, loginMock, startLogin, completeLogin, isStrong, hasScope, logout }),
+    [user, notice, loginMock, startLogin, completeLogin, isStrong, hasScope, logout],
+  );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from 'react-router-dom';
 import { errorMessage } from '../api/client';
 import { createDataset } from '../api/services';
 import { getDraft, setDraft } from '../lib/csv';
+import { toleranceError } from '../lib/importConfig';
 
 const fmt = (n?: number) => (n === undefined ? '' : String(Math.round(n * 1e4) / 1e4));
 
@@ -19,10 +20,12 @@ export default function Schema() {
   async function save() {
     const cols = draft!.columns.filter((c) => marked[c.name]);
     if (!cols.length) return setError('Choisissez au moins une colonne à marquer.');
-    const bad = cols.find((c) => !(Number(tol[c.name]) > 0));
-    if (bad) return setError(`Indiquez une tolérance supérieure à 0 pour « ${bad.name} ».`);
+    for (const c of cols) {
+      const msg = toleranceError(c.name, Number((tol[c.name] ?? '').replace(',', '.')), c.scale ?? 0);
+      if (msg) return setError(msg);
+    }
     try {
-      const d = await createDataset(draft!, draft!.pk!, cols.map((c) => ({ name: c.name, tolerance: Number(tol[c.name]) })));
+      const d = await createDataset(draft!, draft!.pk!, cols.map((c) => ({ name: c.name, tolerance: Number((tol[c.name] ?? '').replace(',', '.')) })));
       setDraft(null);
       nav(`/datasets/${d.id}`);
     } catch (e) { setError(errorMessage(e)); }

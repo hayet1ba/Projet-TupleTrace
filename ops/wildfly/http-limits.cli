@@ -1,0 +1,13 @@
+# Limites HTTP d'Undertow pour l'import CSV (POST /api/datasets, multipart).
+# 50 Mio de fichier + enveloppe multipart (boundary, config JSON) <= 52,5 Mio = 55 050 240 octets (propriété limits.max-post-size).
+# Défaut d'Undertow : 10 Mio, ce qui refuserait les gros imports. À lancer après les scripts du cours :
+#   jboss-cli --connect --file=ops/wildfly/http-limits.cli --properties=ops/wildfly/dev.properties
+# Idempotent. La valeur ne s'applique qu'après `reload` (fait en fin de script).
+# Complément nécessaire côté WAR : limite multipart (multipart-config / JAX-RS) au moins égale, à régler avec Yosr.
+if (outcome == success) of /subsystem=undertow/server=default-server/http-listener=default:read-resource
+    /subsystem=undertow/server=default-server/http-listener=default:write-attribute(name=max-post-size,value=${limits.max-post-size})
+end-if
+if (outcome == success) of /subsystem=undertow/server=default-server/https-listener=https:read-resource
+    /subsystem=undertow/server=default-server/https-listener=https:write-attribute(name=max-post-size,value=${limits.max-post-size})
+end-if
+reload
