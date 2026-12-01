@@ -1,0 +1,19 @@
+# Ajoute les en-têtes de sécurité propres à la PWA sur l'hôte par défaut (celui qui sert le build React).
+# Complète default-host.cli du cours sans le modifier (il pose déjà HSTS, nosniff, cache-control et CORS).
+# À lancer APRÈS default-host.cli :
+#   jboss-cli --connect --file=ops/wildfly/frontend-security-headers.cli --properties=ops/wildfly/dev.properties
+# Idempotent : sans effet si les filtres existent déjà. Après modification de la CSP : supprimer les filtres puis relancer.
+if (outcome != success) of /subsystem=undertow/configuration=filter/response-header=content-security-policy:read-resource
+    batch
+    /subsystem=undertow/configuration=filter/response-header=content-security-policy:add(header-name=Content-Security-Policy,header-value="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' ${csp.api.origin}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'")
+    /subsystem=undertow/configuration=filter/response-header=referrer-policy:add(header-name=Referrer-Policy,header-value="no-referrer")
+    /subsystem=undertow/configuration=filter/response-header=permissions-policy:add(header-name=Permissions-Policy,header-value="camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+    /subsystem=undertow/configuration=filter/response-header=x-frame-options:add(header-name=X-Frame-Options,header-value="DENY")
+    /subsystem=undertow/server=default-server/host=default-host/filter-ref=content-security-policy:add(predicate="true")
+    /subsystem=undertow/server=default-server/host=default-host/filter-ref=referrer-policy:add(predicate="true")
+    /subsystem=undertow/server=default-server/host=default-host/filter-ref=permissions-policy:add(predicate="true")
+    /subsystem=undertow/server=default-server/host=default-host/filter-ref=x-frame-options:add(predicate="true")
+    run-batch
+else
+    echo ">>> Frontend security headers already exist. Skipping."
+end-if
