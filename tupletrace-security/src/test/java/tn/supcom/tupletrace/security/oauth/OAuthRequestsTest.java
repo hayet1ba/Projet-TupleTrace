@@ -24,6 +24,17 @@ class OAuthRequestsTest {
         assertEquals(error.wireName(), failure.getMessage());
     }
 
+    @Test void distributionScopesAreIssuedIndividually() {
+        for (var scope : List.of("recipients:manage", "distributions:prepare",
+                "distributions:validate", "copies:download")) {
+            var p = authorization();
+            p.put("scope", List.of(scope));
+            assertEquals(scope, OAuthRequests.authorize(clients,p).scope());
+            p.put("scope", List.of(scope + " profile"));
+            rejected(INVALID_SCOPE, () -> OAuthRequests.authorize(clients,p));
+        }
+    }
+
     @Test void officialVectorAndBoundaries() {
         assertEquals(CHALLENGE, Pkce.challenge(VERIFIER));
         assertTrue(Pkce.matches(VERIFIER, CHALLENGE));

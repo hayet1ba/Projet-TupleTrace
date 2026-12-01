@@ -94,6 +94,9 @@ final class PasswordScenario {
             value(seed, identifier, "203.0.113.9", 4);
             assertEquals(DENIED, attempt(identifier, new char[0], "203.0.113.10").status());
             assertEquals("5", value("SELECT count(*) FROM tt.login_failure WHERE account_key=sha256(convert_to(?, 'UTF8'))", identifier));
+            // Pin the fifth synthetic failure in the active delay, independently of Argon2id runtime.
+            value("UPDATE tt.login_failure SET occurred_at=clock_timestamp()+interval '1 minute' "
+                    + "WHERE account_key=sha256(convert_to(?, 'UTF8')) AND origin='203.0.113.10' RETURNING id", identifier);
             assertEquals(DENIED, attempt(identifier, password, "203.0.113.11").status());
             assertEquals("5", value("SELECT count(*) FROM tt.login_failure WHERE account_key=sha256(convert_to(?, 'UTF8'))", identifier));
         }

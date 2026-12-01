@@ -10,7 +10,8 @@ import java.util.Map;
 import java.util.Set;
 
 @WebFilter(urlPatterns = {"/api/auth/me", "/api/auth/logout", "/api/auth/factor/revoke", "/api/audit", "/api/datasets", "/api/datasets/*",
-        "/api/iam/access/*", "/api/iam/admin/*", "/api/iam/recovery"})
+        "/api/iam/access/*", "/api/iam/admin/*", "/api/iam/recovery", "/api/recipients",
+        "/api/distributions", "/api/distributions/*", "/api/copies", "/api/copies/*"})
 public class OAuthCors implements Filter {
     private static final class Config {
         private static final PublicClientRegistry CLIENTS = load();
@@ -28,7 +29,7 @@ public class OAuthCors implements Filter {
     }
 
     static boolean allowsMethod(String path, String method) {
-        if (AccountAuthentication.datasetScope(method, path) != null) return true;
+        if (AccountAuthentication.datasetScope(method, path) != null || !DistributionAccess.options(method, path).isEmpty()) return true;
         return switch (path) {
             case "/api/auth/me", "/api/audit" -> "GET".equals(method);
             case "/api/auth/logout", "/api/auth/factor/revoke", "/api/iam/recovery",
@@ -62,13 +63,23 @@ public class OAuthCors implements Filter {
         String method = req.getHeader("Access-Control-Request-Method");
         String headers = req.getHeader("Access-Control-Request-Headers");
         if (!allowed || !allowsMethod(path, method) ||
-                (headers != null && !Arrays.stream(headers.split(",")).map(String::strip)
-                    .allMatch(h -> h.equalsIgnoreCase("Authorization") || h.equalsIgnoreCase("Content-Type")))) {
+                (headers != null && !Arrays.stream(headers.split(",", -1)).map(String::strip)
+                    .allMatch(h -> allowsHeader(path, method, h)))) {
             res.setStatus(403);
             return;
         }
         res.setHeader("Access-Control-Allow-Methods", method);
-        res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+        res.setHeader("Access-Control-Allow-Headers", isDownload(path, method)
+                ? "Authorization, Content-Type, X-Download-Token" : "Authorization, Content-Type");
         res.setStatus(204);
+    }
+
+    static boolean allowsHeader(String path, String method, String header) {
+        return "Authorization".equalsIgnoreCase(header) || "Content-Type".equalsIgnoreCase(header)
+                || (isDownload(path, method) && "X-Download-Token".equalsIgnoreCase(header));
+    }
+
+    private static boolean isDownload(String path, String method) {
+        return DistributionAccess.downloadRequest(method, path);
     }
 }

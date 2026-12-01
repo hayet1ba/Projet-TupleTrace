@@ -53,10 +53,15 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
                 var proof = token.proof();
                 if (proof == null && (member.privileged() || member.factor() != null)) return unauthorized(response);
                 if (proof != null && (!member.confirmed() || !proof.factor().equals(member.factor()))) return unauthorized(response);
-                boolean scopeAccepted = scopeAllows(token.oauthScope(), request.getMethod(), path);
+                boolean scopeAccepted = scopeAllows(token.oauthScope(), request.getMethod(), path)
+                        && (token.oauthScope() != null || legacyRouteAllows(request));
                 if (proof != null && proof.recovered() && (member.privileged()
                         || !java.util.Set.of("/api/auth/me","/api/auth/logout").contains(path))) return unauthorized(response);
-                if (!scopeAccepted || !datasetRoleAllows(path, member.groups()) || (path.equals("/api/audit") && !member.groups().contains("AUDITEUR"))) {
+                var distribution = DistributionAccess.forScope(token.oauthScope());
+                if (!scopeAccepted || !datasetRoleAllows(path, member.groups())
+                        || (path.equals("/api/audit") && !member.groups().contains("AUDITEUR"))
+                        || (distribution != null && DistributionAccess.namespace(path)
+                                && !distribution.permits(member.groups(), token, path, java.time.Instant.now()))) {
                     try (var db = database.getConnection()) {
                         AuditTrail.append(db,token,AuditTrail.Event.IAM_AUTHORIZATION_DENIED,null,RequestCorrelation.current(request));
                     }
@@ -111,6 +116,16 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
     private static final java.util.regex.Pattern DATASET_ITEM = java.util.regex.Pattern.compile(
             "/api/datasets/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
 
+    static boolean legacyRouteAllows(HttpServletRequest request) {
+        // The container matches its canonical path, while OAuth requires the exact requested path.
+        try {
+            var pathInfo = request.getPathInfo();
+            return !DistributionAccess.namespace(request.getServletPath() + (pathInfo == null ? "" : pathInfo));
+        } catch (IllegalArgumentException suspiciousPath) {
+            return false;
+        }
+    }
+
     static boolean scopeAllows(String scope, String method, String path) {
         if (path.startsWith("/api/iam/admin/")) return method.equals("POST") && "iam:admin".equals(scope)
                 && java.util.Set.of("invite","grant","remove","suspend","revoke").contains(path.substring("/api/iam/admin/".length()));
@@ -120,6 +135,10 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
             return required != null && required.equals(scope);
         }
         if (path.equals("/api/audit")) return "GET".equals(method) && "audit:read".equals(scope);
+        if (DistributionAccess.namespace(path)) {
+            var operation = DistributionAccess.forScope(scope);
+            return operation != null && DistributionAccess.options(method, path).contains(operation);
+        }
         if (scope == null) return true; // Existing IAM tokens.
         if ("POST".equals(method)) return "/api/auth/logout".equals(path) ||
                 (OAuthScopes.revokeFactor(scope) && "/api/auth/factor/revoke".equals(path));

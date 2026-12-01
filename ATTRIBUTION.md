@@ -138,6 +138,12 @@ génération du service worker a été bloquée par Windows Application Control
 sur le binaire natif de Rollup. Aucun parcours réel dans le navigateur ni
 déploiement collaboratif n'est présenté comme qualifié.
 
+### Autorisations OAuth de distribution
+
+Codex a assisté Chaima dans la traduction de la matrice confirmée par Yosr en contrôles OAuth, RBAC et CORS, dans la migration V17 limitée au catalogue et dans les tests PostgreSQL et HTTPS. L'équipe devra préciser le verbe et le chemin de l'annulation ainsi que les mutations individuelles de destinataires avant leur ouverture.
+
+La qualification a couvert 394 tests Maven distincts, dont 60 tests PostgreSQL. La première exécution complète a révélé une fixture IAM sensible au temps de calcul Argon2id. Après stabilisation de la fixture, la reprise ciblée a réussi, ainsi que le test des alias de chemin. Flyway a validé V1–V17 sur une base neuve et la reprise V16 vers V17 avec historique et données témoins conservés. OAuthHttpsChecks a réussi sous WildFly 42. La vérification des logs du banc a confirmé l'absence du jeton de téléchargement synthétique. Les tests HTTPS vérifient la frontière d'autorisation; ils ne prétendent pas exercer des services de distribution encore absents.
+
 ## 4. Signatures des membres
 
 En inscrivant nos noms ci-dessous dans le commit de validation, nous signons électroniquement ce document et nous engageons sur l'exactitude des informations fournies.

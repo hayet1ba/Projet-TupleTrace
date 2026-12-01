@@ -99,6 +99,8 @@
       <url-pattern>/api/auth/factor/revoke</url-pattern><url-pattern>/api/audit</url-pattern><url-pattern>/api/datasets</url-pattern>
       <url-pattern>/api/datasets/*</url-pattern><url-pattern>/api/iam/access/*</url-pattern>
       <url-pattern>/api/iam/admin/*</url-pattern><url-pattern>/api/iam/recovery</url-pattern>
+      <url-pattern>/api/recipients</url-pattern><url-pattern>/api/distributions</url-pattern>
+      <url-pattern>/api/distributions/*</url-pattern><url-pattern>/api/copies</url-pattern><url-pattern>/api/copies/*</url-pattern>
       <http-method>OPTIONS</http-method>
     </web-resource-collection>
     <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
@@ -133,6 +135,59 @@
     <web-resource-collection><web-resource-name>IAM access</web-resource-name><url-pattern>/api/iam/access/*</url-pattern><http-method>POST</http-method></web-resource-collection>
     <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
   </security-constraint>
+  <security-constraint>
+    <web-resource-collection>
+      <web-resource-name>Collection des destinataires</web-resource-name><url-pattern>/api/recipients</url-pattern>
+      <http-method>GET</http-method><http-method>POST</http-method>
+    </web-resource-collection>
+    <auth-constraint><role-name>GESTIONNAIRE</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection>
+      <web-resource-name>Préparation de la distribution</web-resource-name><url-pattern>/api/distributions</url-pattern>
+      <http-method>POST</http-method>
+    </web-resource-collection>
+    <auth-constraint><role-name>GESTIONNAIRE</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <!-- Servlet patterns cannot express a UUID: AccountAuthentication checks the exact action and path. -->
+  <security-constraint>
+    <web-resource-collection>
+      <web-resource-name>Lecture des distributions</web-resource-name>
+      <url-pattern>/api/distributions</url-pattern><url-pattern>/api/distributions/*</url-pattern>
+      <http-method>GET</http-method>
+    </web-resource-collection>
+    <auth-constraint><role-name>GESTIONNAIRE</role-name><role-name>PROPRIETAIRE</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection>
+      <web-resource-name>Validation et révocation de la distribution</web-resource-name><url-pattern>/api/distributions/*</url-pattern>
+      <http-method>POST</http-method>
+    </web-resource-collection>
+    <auth-constraint><role-name>PROPRIETAIRE</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection>
+      <web-resource-name>Consultation et téléchargement des copies</web-resource-name>
+      <url-pattern>/api/copies</url-pattern><url-pattern>/api/copies/*</url-pattern>
+      <http-method>GET</http-method>
+    </web-resource-collection>
+    <auth-constraint><role-name>DESTINATAIRE</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection>
+      <web-resource-name>Création du lien de téléchargement</web-resource-name><url-pattern>/api/copies/*</url-pattern>
+      <http-method>POST</http-method>
+    </web-resource-collection>
+    <auth-constraint><role-name>DESTINATAIRE</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-role><role-name>GESTIONNAIRE</role-name></security-role>
+  <security-role><role-name>DESTINATAIRE</role-name></security-role>
   <security-role><role-name>ADMINISTRATEUR</role-name></security-role>
   <security-role><role-name>PROPRIETAIRE</role-name></security-role>
   <security-role><role-name>AUDITEUR</role-name></security-role>

@@ -21,6 +21,12 @@ public final class AccessTokens {
         public Identity(UUID subject, UUID tokenId, Instant expiresAt, UUID organization, TotpFactor.Proof proof) {
             this(subject, tokenId, expiresAt, organization, proof, null);
         }
+
+        /** Uses the MFA time carried by the verified token, together with the live membership check of the caller. */
+        public boolean hasRecentTotp(Instant now) {
+            return proof != null && proof.factor() != null && proof.time() != null && !proof.recovered()
+                    && !proof.time().isAfter(now) && !proof.time().isBefore(now.minusSeconds(300));
+        }
     }
 
     private static final String SELECT = """

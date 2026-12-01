@@ -79,6 +79,27 @@ Saisir la graine en Base32 majuscule dans la console sans écho. L'import refuse
 
 `POST /api/auth/factor/revoke` agit exclusivement sur le facteur du porteur. PostgreSQL vérifie que ce facteur est toujours actif et que la preuve forte a au plus cinq minutes au moment de la suppression. Un jeton encore valide mais trop ancien reçoit 403. Pour renouveler cette preuve, refaire la connexion avec le mot de passe et un nouveau TOTP. La suppression rend inutilisables les jetons liés à cet enrôlement. Un compte privilégié doit être réenrôlé pour retrouver l'accès. Les futurs endpoints critiques devront imposer la même vérification au moment de leur opération. Les codes de récupération et la procédure de remplacement d'un authentificateur perdu restent à définir.
 
+## Autorisations OAuth de distribution
+
+Les scopes de distribution s'obtiennent séparément. Après authentification, OAuth refuse le scope si le rôle actif correspondant manque dans l'organisation du compte, puis recontrôle cette condition au moment de l'échange du code. L'API revalide le Bearer, le rôle actif et l'organisation à chaque appel.
+
+| Méthode et chemin | Scope | Rôle actif |
+| --- | --- | --- |
+| GET ou POST /api/recipients | recipients:manage | GESTIONNAIRE |
+| POST /api/distributions | distributions:prepare | GESTIONNAIRE |
+| GET /api/distributions ou /api/distributions/{id} | distributions:prepare ou distributions:validate | GESTIONNAIRE avec prepare, PROPRIETAIRE avec validate |
+| POST /api/distributions/{id}/validate | distributions:validate | PROPRIETAIRE avec TOTP récent |
+| POST /api/distributions/{id}/revoke | distributions:validate | PROPRIETAIRE |
+| GET /api/copies | copies:download | DESTINATAIRE |
+| POST /api/copies/{id}/links | copies:download | DESTINATAIRE |
+| GET /api/copies/{id}/download | copies:download | DESTINATAIRE avec un lien valide |
+
+Les paramètres {id} sont des UUID. Le service métier peut appeler `public boolean hasRecentTotp(Instant now)` sur `AccessTokens.Identity`, obtenue en vérifiant le Bearer. Cette méthode utilise l'horodatage TOTP signé et accepte les âges de zéro à cinq minutes incluses. Une preuve absente, expirée, future ou de récupération est refusée. L'authentification conserve ses vérifications de concordance avec le facteur actif et l'appartenance à l'organisation.
+
+Le téléchargement exige à la fois un Bearer et le jeton de lien transmis dans X-Download-Token. CORS accepte cet en-tête sur le précontrôle du GET de téléchargement depuis une origine OAuth enregistrée. L'en-tête n'est pas exposé en réponse. Garder sa valeur hors des URL, journaux et traces du proxy. Le format standard des journaux d'accès configuré pour WildFly n'enregistre pas cet en-tête.
+
+V17 étend le catalogue des scopes persistés. Les services de distribution et de téléchargement doivent vérifier la propriété des copies, l'organisation, le 404 uniforme sur une ressource refusée et l'interdiction de valider sa propre préparation. V16 contrôle la consommation du lien, les quotas, la révocation et la chaîne du registre. Le rôle GESTIONNAIRE avec prepare et le rôle PROPRIETAIRE avec validate sont confirmés pour l'annulation. Son chemin et sa méthode HTTP restent à confirmer avant ouverture, tout comme la forme des mutations sur un destinataire. Les routes métiers de distribution ne sont pas déployées dans cette révision.
+
 ## Évolution vers OAuth
 
 La connexion ci-dessus est propre à TupleTrace. Pour Authorization Code + PKCE, le futur client React sera un client public enregistré avec ses URI de redirection exactes. Il générera un vérificateur aléatoire, conservera en mémoire le vérificateur et l'état de la demande, puis enverra un challenge S256 à un serveur d'autorisation. Celui-ci authentifiera l'utilisateur et émettra un code court à usage unique, lié au client, à la redirection et au challenge. Son endpoint de jetons vérifiera ces liens et le vérificateur PKCE avant d'appeler le service d'émission. L'API conservera son rôle de serveur de ressources avec validation de l'émetteur, de l'audience et des autorisations courantes. [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html)
