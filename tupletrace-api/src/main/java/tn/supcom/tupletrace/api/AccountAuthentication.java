@@ -54,6 +54,8 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
                 if (proof == null && (member.privileged() || member.factor() != null)) return unauthorized(response);
                 if (proof != null && (!member.confirmed() || !proof.factor().equals(member.factor()))) return unauthorized(response);
                 boolean scopeAccepted = scopeAllows(token.oauthScope(), request.getMethod(), path);
+                if (proof != null && proof.recovered() && (member.privileged()
+                        || !java.util.Set.of("/api/auth/me","/api/auth/logout").contains(path))) return unauthorized(response);
                 if (!scopeAccepted || !datasetRoleAllows(path, member.groups()) || (path.equals("/api/audit") && !member.groups().contains("AUDITEUR"))) {
                     try (var db = database.getConnection()) {
                         AuditTrail.append(db,token,AuditTrail.Event.IAM_AUTHORIZATION_DENIED,null,RequestCorrelation.current(request));
@@ -86,13 +88,24 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
         }
     }
 
+    private static boolean datasetNamespace(String path) {
+        return path.equals("/api/datasets") || path.startsWith("/api/datasets/") || path.startsWith("/api/datasets;");
+    }
+
     static boolean datasetRoleAllows(String path, java.util.Set<String> roles) {
-        return !"/api/datasets".equals(path) || roles.contains("PROPRIETAIRE");
+        return !datasetNamespace(path) || roles.contains("PROPRIETAIRE");
     }
 
     static boolean scopeAllows(String scope, String method, String path) {
-        if (path.startsWith("/api/datasets")) {
-            return path.equals("/api/datasets") && method.equals("POST") && "datasets:import".equals(scope);
+        if (path.startsWith("/api/iam/admin/")) return method.equals("POST") && "iam:admin".equals(scope)
+                && java.util.Set.of("invite","grant","remove","suspend","revoke").contains(path.substring("/api/iam/admin/".length()));
+        if (path.equals("/api/iam/recovery")) return method.equals("POST") && "iam:recovery".equals(scope);
+        if (datasetNamespace(path)) {
+            if (path.equals("/api/datasets")) return "GET".equals(method) && "datasets:read".equals(scope)
+                    || "POST".equals(method) && "datasets:import".equals(scope);
+            String item="/api/datasets/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
+            return "GET".equals(method) && "datasets:read".equals(scope) && path.matches(item)
+                    || "POST".equals(method) && "datasets:protect".equals(scope) && path.matches(item+"/protect");
         }
         if (path.equals("/api/audit")) return "GET".equals(method) && "audit:read".equals(scope);
         if (scope == null) return true; // Existing IAM tokens.

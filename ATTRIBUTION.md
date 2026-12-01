@@ -78,6 +78,10 @@ La vérification après git fetch origin confirme que la PR #18 (881f3da, fusion
 
 Revue ciblée sur 0ec6c7e : Codex a préparé le parcours HTTPS PROPRIETAIRE avec le scope datasets:import, les refus, le rollback du compteur TOTP en cas d’échec de l’audit et les contrôles d’export, reprise, rotation et troncature des checkpoints. Les fixtures conservent les événements de promotion et l’organisation référencée. Les 14 tests ciblés ont réussi ; les huit sources postgres-it et les deux classes du contrôle opérateur ont compilé. Les scénarios PostgreSQL et WildFly sont à exécuter en CI.
 
+### 3.5 Bloc C
+
+Codex a contribué au cycle de vie IAM, à sa migration V13, à la preuve OAuth distincte pour les codes de secours, aux règles datasets convenues et aux tests. La PR #20 a été intégrée par fast-forward. La qualification locale de cette révision compte 285 tests réussis (12 domaine, 168 QIM, 36 sécurité, 69 API), dont 42 tests ciblés également exécutés séparément. Les huit sources postgres-it ont compilé. Les scénarios SQL et HTTPS restent à exécuter après V12. Le transport IamDelivery n’a été exercé qu’en test isolé. La nomination aux rôles privilégiés reste soumise à un processus séparé.
+
 ## 4. Signatures des membres
 
 En inscrivant nos noms ci-dessous dans le commit de validation, nous signons électroniquement ce document et nous engageons sur l'exactitude des informations fournies.
@@ -89,3 +93,8 @@ En inscrivant nos noms ci-dessous dans le commit de validation, nous signons él
 ---
 
 **Note :** Ce document sera mis à jour à chaque phase de l'atelier afin de refléter les contributions de l'équipe et les éventuelles utilisations supplémentaires des outils d'intelligence artificielle.
+### Qualification cibl?e du bloc C ? 1 d?cembre 2026
+
+Codex a compl?t? les sc?narios d'int?gration PostgreSQL de reset atomique et concurrent, de rollback de reset et de renouvellement MFA, de consommation concurrente des codes et de permissions V13/cha?ne des nouveaux ?v?nements DATASET_*. La revue a confirm? qu'une interaction OAuth authentifi?e avant r?vocation pouvait encore cr?er un code inutilisable; V13 remplace oauth_issue afin de refuser l'?mission et ajoute le contr?le de r?gression. OAuthHttpsChecks pr?pare le parcours de renouvellement par TOTP, la connexion limit?e avec code de secours, sa consommation unique, le refus du scope iam:recovery et les autorisations datasets par scope, m?thode, chemin et r?le. Les ressources GET/protect absentes ne sont pas simul?es comme des succ?s.
+
+mvnw clean verify a ex?cut? 285 tests : 12 domaine, 168 QIM, 36 s?curit? et 69 API; aucun ?chec, erreur ou test ignor?. Apr?s la derni?re correction de journalisation, mvnw -pl tupletrace-api -am test a de nouveau ex?cut? ces 285 tests avec succ?s. Le profil postgres-it a compil? ses huit sources apr?s la qualification compl?te. Aucun test PostgreSQL ou HTTPS WildFly n'a ?t? ex?cut?. Apr?s git fetch, V12 reste absente de origin/main et de toutes les r?f?rences distantes observ?es; V13 n'a donc pas ?t? appliqu?e ni qualifi?e sur PostgreSQL. Le test de capacit? r?elle du pool @Asynchronous reste ?galement ? ex?cuter sous WildFly. Le transport IamDelivery de production n'existe pas dans ce d?p?t. Les limitations et le traitement provisoire d'un facteur perdu sont consign?s dans ops/accounts/README.md.

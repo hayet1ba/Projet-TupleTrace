@@ -60,7 +60,7 @@ final class TokenProfile {
             // Use the earlier clock reading so clock skew can only shorten the step-up window.
             Instant strongAt = proof.time().isBefore(now) ? proof.time() : now;
             payload.add("factor_id", proof.factor().toString()).add("auth_time", strongAt.toString())
-                    .add("amr", Json.createArrayBuilder().add("pwd").add("otp"));
+                    .add("amr", Json.createArrayBuilder().add("pwd").add(proof.recovered() ? "recovery" : "otp"));
         }
         return V4Public.sign(key, payload.build().toString(), footer(kid));
     }
@@ -103,7 +103,7 @@ final class TokenProfile {
                 if (!fields.keySet().containsAll(Set.of("amr", "auth_time", "factor_id", "org"))) throw invalid();
                 Instant time = Instant.parse(fields.get("auth_time"));
                 if (time.isAfter(issued)) throw invalid();
-                proof = new TotpFactor.Proof(uuid(fields.get("factor_id")), time);
+                proof = new TotpFactor.Proof(uuid(fields.get("factor_id")), time, "recovery".equals(fields.get("amr")));
             }
             String scope = fields.get("scope");
             if (scope != null && (!fields.containsKey("org") || !OAuthScopes.canonical(scope))) throw invalid();
@@ -125,9 +125,10 @@ final class TokenProfile {
                 if ("amr".equals(name)) {
                     if (parser.next() != JsonParser.Event.START_ARRAY
                             || parser.next() != JsonParser.Event.VALUE_STRING || !"pwd".equals(parser.getString())
-                            || parser.next() != JsonParser.Event.VALUE_STRING || !"otp".equals(parser.getString())
-                            || parser.next() != JsonParser.Event.END_ARRAY) throw invalid();
-                    values.put(name, "otp");
+                            || parser.next() != JsonParser.Event.VALUE_STRING) throw invalid();
+                    String method = parser.getString();
+                    if (!Set.of("otp","recovery").contains(method) || parser.next() != JsonParser.Event.END_ARRAY) throw invalid();
+                    values.put(name, method);
                 } else {
                     if (parser.next() != JsonParser.Event.VALUE_STRING) throw invalid();
                     values.put(name, parser.getString());

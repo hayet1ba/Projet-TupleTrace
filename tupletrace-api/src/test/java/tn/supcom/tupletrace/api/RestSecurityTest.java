@@ -55,6 +55,12 @@ class RestSecurityTest {
                     method.toString());
         }
         if (permitAll) {
+            if (method.getDeclaringClass()==IamResource.class) {
+                assertEquals("access",method.getName());
+                assertEquals("/access/{action}",method.getAnnotation(Path.class).value());
+                assertTrue(method.isAnnotationPresent(POST.class));
+                return;
+            }
             var publicRoutes = Map.of(HealthResource.class, "/health#health",
                     JwksResource.class, "/.well-known/jwks.json#publicKeys",
                     LoginResource.class, "/auth/login#login");

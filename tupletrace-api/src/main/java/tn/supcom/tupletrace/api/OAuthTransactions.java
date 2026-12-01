@@ -59,7 +59,18 @@ public class OAuthTransactions {
                 AuditTrail.write(db, null, null, AuditTrail.ProtocolEvent.OAUTH_CODE_REUSED, replay.codeId(), correlation);
                 return null; // Commit the revocation before sending invalid_grant.
             }
-            String value = tokens.issueOAuth(db, grant.subject(), grant.organization(), grant.proof(), grant.scope());
+            var proof=grant.proof();
+            try(var q=db.prepareStatement("SELECT * FROM tt.iam_code_evidence(?)")) {
+                q.setObject(1,grant.codeId());
+                try(var r=q.executeQuery()) {
+                    if(!r.next() || !r.getBoolean(1)) {
+                        AuditTrail.write(db,null,null,AuditTrail.ProtocolEvent.OAUTH_EXCHANGE_REFUSED,null,correlation);
+                        return null;
+                    }
+                    if(r.getBoolean(2)) proof=new tn.supcom.tupletrace.security.TotpFactor.Proof(proof.factor(),proof.time(),true);
+                }
+            }
+            String value = tokens.issueOAuth(db, grant.subject(), grant.organization(), proof, grant.scope());
             var identity = tokens.verify(db, value);
             try (var attach = db.prepareStatement("SELECT tt.oauth_attach(?,?,?::timestamptz)")) {
                 attach.setObject(1, grant.codeId());

@@ -65,7 +65,7 @@ public class SessionResource {
     public Response revokeFactor(@Context HttpServletRequest request) {
         var identity = (AccessTokens.Identity) request.getAttribute(AccessTokens.Identity.class.getName());
         if (identity == null) return status(401);
-        if (identity.proof() == null) return status(403);
+        if (identity.proof() == null || identity.proof().recovered()) return status(403);
         try (var connection = database.getConnection();
              var revoke = connection.prepareStatement("SELECT tt.remove_totp(?,?,?)")) {
             revoke.setObject(1, identity.subject());

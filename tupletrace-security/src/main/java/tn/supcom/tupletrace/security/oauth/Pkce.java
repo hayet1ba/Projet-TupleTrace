@@ -17,7 +17,7 @@ public final class Pkce {
         return value != null && VERIFIER.matcher(value).matches();
     }
 
-    static boolean validChallenge(String value) {
+    public static boolean validChallenge(String value) {
         return value != null && CHALLENGE.matcher(value).matches();
     }
 

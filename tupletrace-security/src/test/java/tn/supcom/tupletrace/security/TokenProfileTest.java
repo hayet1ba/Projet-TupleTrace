@@ -21,6 +21,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class TokenProfileTest {
     private static final Instant NOW = Instant.parse("2026-11-22T10:00:00Z");
+    @Test void recoveryEvidenceSurvivesSigningWithoutBecomingTotp() throws Exception {
+        var proof = new TotpFactor.Proof(UUID.randomUUID(),NOW,true);
+        String token=profile.issue(sub,UUID.randomUUID(),NOW,kid,privateKey(),proof,"profile");
+        assertEquals(proof,profile.verify(token,kid,publicKey(),NOW).proof());
+    }
+
     private final TokenProfile profile = new TokenProfile("issuer", "audience");
     private final UUID kid = UUID.randomUUID();
     private final UUID sub = UUID.randomUUID();

@@ -70,6 +70,8 @@ public final class OAuthStore {
         requireDecision(db, "SELECT tt.oauth_authenticate(?,?,?,?,?,?::timestamptz)", handle.id(),
                 handle.binding().digest(), account.subject(), account.organization(), proof == null ? null : proof.factor(),
                 proof == null ? null : Timestamp.from(proof.time()));
+        if (proof != null && proof.recovered()) requireDecision(db,"SELECT tt.iam_mark_recovery(?,?)",
+                handle.id(),handle.binding().digest());
     }
 
     public void deny(Connection db, Interaction handle) throws SQLException {
