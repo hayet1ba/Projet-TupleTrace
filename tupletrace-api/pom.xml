@@ -53,4 +53,43 @@
       </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <!-- Test d'intégration de l'import (DatasetImportIT) sur PostgreSQL. Désactivé par défaut ;
+         portée test uniquement : rien n'entre dans le WAR. La dépendance vers tupletrace-db fait
+         passer le module db (et ses migrations, PostgresIT exigeant un schéma vide) avant celui-ci. -->
+    <profile>
+      <id>postgres-it</id>
+      <dependencies>
+        <dependency>
+          <groupId>tn.supcom.tupletrace</groupId>
+          <artifactId>tupletrace-db</artifactId>
+          <version>${project.version}</version>
+          <scope>test</scope>
+        </dependency>
+        <!-- Version alignée sur db/pom.xml (postgresql.version). -->
+        <dependency>
+          <groupId>org.postgresql</groupId>
+          <artifactId>postgresql</artifactId>
+          <version>42.7.15</version>
+          <scope>test</scope>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-failsafe-plugin</artifactId>
+            <version>3.5.4</version>
+            <configuration><failIfNoTests>true</failIfNoTests></configuration>
+            <executions>
+              <execution>
+                <goals><goal>integration-test</goal><goal>verify</goal></goals>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>
