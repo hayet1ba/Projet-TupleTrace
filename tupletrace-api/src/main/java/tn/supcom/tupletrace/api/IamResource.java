@@ -19,7 +19,7 @@ import tn.supcom.tupletrace.security.oauth.OAuthSecret;
 @Path("/iam")
 @Stateless
 @DenyAll
-@TransactionAttribute(TransactionAttributeType.NOT_SUPPORTED)
+@TransactionManagement(TransactionManagementType.BEAN)
 @Consumes(MediaType.APPLICATION_JSON)
 @Produces(MediaType.APPLICATION_JSON)
 public class IamResource {
