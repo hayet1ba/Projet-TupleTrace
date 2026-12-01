@@ -96,16 +96,28 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
         return !datasetNamespace(path) || roles.contains("PROPRIETAIRE");
     }
 
+    static String datasetScope(String method, String path) {
+        if ("GET".equals(method) && ("/api/datasets".equals(path) || DATASET_ITEM.matcher(path).matches())) {
+            return "datasets:read";
+        }
+        if ("POST".equals(method) && "/api/datasets".equals(path)) return "datasets:import";
+        if ("POST".equals(method) && path.endsWith("/protect")
+                && DATASET_ITEM.matcher(path.substring(0, path.length() - "/protect".length())).matches()) {
+            return "datasets:protect";
+        }
+        return null;
+    }
+
+    private static final java.util.regex.Pattern DATASET_ITEM = java.util.regex.Pattern.compile(
+            "/api/datasets/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
+
     static boolean scopeAllows(String scope, String method, String path) {
         if (path.startsWith("/api/iam/admin/")) return method.equals("POST") && "iam:admin".equals(scope)
                 && java.util.Set.of("invite","grant","remove","suspend","revoke").contains(path.substring("/api/iam/admin/".length()));
         if (path.equals("/api/iam/recovery")) return method.equals("POST") && "iam:recovery".equals(scope);
         if (datasetNamespace(path)) {
-            if (path.equals("/api/datasets")) return "GET".equals(method) && "datasets:read".equals(scope)
-                    || "POST".equals(method) && "datasets:import".equals(scope);
-            String item="/api/datasets/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
-            return "GET".equals(method) && "datasets:read".equals(scope) && path.matches(item)
-                    || "POST".equals(method) && "datasets:protect".equals(scope) && path.matches(item+"/protect");
+            String required = datasetScope(method, path);
+            return required != null && required.equals(scope);
         }
         if (path.equals("/api/audit")) return "GET".equals(method) && "audit:read".equals(scope);
         if (scope == null) return true; // Existing IAM tokens.

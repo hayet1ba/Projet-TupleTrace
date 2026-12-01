@@ -1,0 +1,16 @@
+{
+  "vault": "C:\\TupleTrace-local\\operator\\sre.clixml",
+  "checkpoint": {
+    "reader": "tt_audit_operator",
+    "classpath": "C:\\example\\tupletrace-api\\target\\classes;C:\\example\\postgresql.jar",
+    "journal": "00000000-0000-0000-0000-000000000001",
+    "ring": "C:\\TupleTrace-local\\operator\\audit-public",
+    "kid": "audit-local1",
+    "key": "C:\\TupleTrace-local\\operator\\audit-key.der",
+    "anchor": "\\\\anchor-host\\tupletrace-audit\\local-development"
+  },
+  "health": {
+    "host": "localhost",
+    "ca": "C:\\TupleTrace-local\\operator\\local-ca.pem"
+  }
+}

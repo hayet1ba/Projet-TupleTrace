@@ -96,7 +96,10 @@
     <web-resource-collection>
       <web-resource-name>OAuth bearer CORS preflight</web-resource-name>
       <url-pattern>/api/auth/me</url-pattern><url-pattern>/api/auth/logout</url-pattern>
-      <url-pattern>/api/auth/factor/revoke</url-pattern><url-pattern>/api/audit</url-pattern><url-pattern>/api/datasets</url-pattern><http-method>OPTIONS</http-method>
+      <url-pattern>/api/auth/factor/revoke</url-pattern><url-pattern>/api/audit</url-pattern><url-pattern>/api/datasets</url-pattern>
+      <url-pattern>/api/datasets/*</url-pattern><url-pattern>/api/iam/access/*</url-pattern>
+      <url-pattern>/api/iam/admin/*</url-pattern><url-pattern>/api/iam/recovery</url-pattern>
+      <http-method>OPTIONS</http-method>
     </web-resource-collection>
     <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
   </security-constraint>

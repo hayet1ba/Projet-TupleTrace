@@ -1,0 +1,83 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "TupleTrace Build",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ops/local/backend.ps1",
+        "-Action",
+        "Build"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "TupleTrace Backup",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ops/local/backend.ps1",
+        "-Action",
+        "Backup"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "TupleTrace Migrate",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ops/local/backend.ps1",
+        "-Action",
+        "Migrate"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "TupleTrace Start",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ops/local/backend.ps1",
+        "-Action",
+        "Start"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "TupleTrace Pool",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ops/local/backend.ps1",
+        "-Action",
+        "Pool"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "TupleTrace Stop",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/ops/local/backend.ps1",
+        "-Action",
+        "Stop"
+      ],
+      "problemMatcher": []
+    }
+  ]
+}

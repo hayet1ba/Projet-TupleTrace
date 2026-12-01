@@ -85,6 +85,22 @@ class OAuthBoundaryTest {
             assertThrows(RuntimeException.class, () -> OAuthServlet.parse(bad));
     }
 
+    @Test void preflightMatchesOnlyPublishedMethodsAndPaths() {
+        String item = "/api/datasets/1448ed0e-164c-4f07-a125-7dd32400e409";
+        assertTrue(OAuthCors.allowsMethod("/api/datasets", "GET"));
+        assertTrue(OAuthCors.allowsMethod("/api/datasets", "POST"));
+        assertTrue(OAuthCors.allowsMethod(item, "GET"));
+        assertTrue(OAuthCors.allowsMethod(item + "/protect", "POST"));
+        assertTrue(OAuthCors.allowsMethod("/api/iam/access/request-reset", "POST"));
+        assertTrue(OAuthCors.allowsMethod("/api/iam/admin/invite", "POST"));
+        assertFalse(OAuthCors.allowsMethod(item + "/protect", "GET"));
+        assertFalse(OAuthCors.allowsMethod(item + "/protect/", "POST"));
+        assertFalse(OAuthCors.allowsMethod("/api/datasets/foo", "GET"));
+        assertFalse(OAuthCors.allowsMethod("/api/datasets", null));
+        assertFalse(OAuthCors.allowsMethod("/api/iam/access/nope", "POST"));
+        assertFalse(OAuthCors.allowsMethod("/api/iam/admin/invite", "GET"));
+    }
+
     @Test void corsUsesRegisteredHttpsOrigins() {
         var registry = new PublicClientRegistry(Map.of("app",Set.of("https://app.invalid:8443/callback")));
         assertTrue(registry.acceptsOrigin("https://app.invalid:8443"));

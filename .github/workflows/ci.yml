@@ -14,6 +14,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      WILDFLY_VERSION: 42.0.0.Final
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -26,7 +28,6 @@ jobs:
         env:
           TT_DATABASE: tupletrace_test
           TT_JDBC_URL: jdbc:postgresql://127.0.0.1:5432/tupletrace_test
-          WILDFLY_VERSION: 42.0.0.Final
           TT_TOKEN_ISSUER: tupletrace-ci
           TT_TOKEN_AUDIENCE: tupletrace-api
           TT_OAUTH_CALLBACKS: https://client.example.invalid/oauth/callback
@@ -43,6 +44,7 @@ jobs:
           unset POSTGRES_PASSWORD
           sh ./mvnw -B -ntp -Ppostgres-it clean verify
           python3 -B -m unittest discover -s ci -p 'test_check_war.py'
+          python3 -B -m unittest discover -s ops/sre
           python3 ci/check_war.py tupletrace-api/target/tupletrace.war
           export TT_KEY_DIR="$RUNNER_TEMP/paseto-keys"
           TT_KEYSTORE_PASSWORD=$(openssl rand -hex 32)
@@ -74,7 +76,17 @@ jobs:
           cp db/target/wildfly-driver/postgresql.jar "$deployments/"
           TT_PROFILE=production "$server/bin/standalone.sh" -b 127.0.0.1 > "$RUNNER_TEMP/wildfly.log" 2>&1 &
           pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          cleanup_wildfly() {
+            local status=$?
+            trap - EXIT
+            if (( status != 0 )); then
+              python3 ci/wildfly-diagnostics.py "$server" || true
+              touch "$RUNNER_TEMP/tupletrace-wildfly-diagnosed" || true
+            fi
+            kill "$pid" 2>/dev/null || true
+            exit "$status"
+          }
+          trap cleanup_wildfly EXIT
           for attempt in {1..120}; do
             test ! -f "$deployments/postgresql.jar.failed"
             kill -0 "$pid"
@@ -111,6 +123,13 @@ jobs:
           classpath="db/target/test-classes:$(cat db/target/account-api-classpath)"
           TT_MIGRATION_PASSWORD="$TT_MIGRATION_PASSWORD" java -cp "$classpath" \
             tn.supcom.tupletrace.db.AccountApiChecks "$server/standalone/configuration/application.keystore"
+
+      - name: Diagnostic WildFly sans données sensibles
+        if: failure()
+        run: |
+          if [[ ! -f "$RUNNER_TEMP/tupletrace-wildfly-diagnosed" ]]; then
+            python3 ci/wildfly-diagnostics.py "$RUNNER_TEMP/wildfly-$WILDFLY_VERSION"
+          fi
 
   flyway-upgrade:
     runs-on: ubuntu-24.04

@@ -17,7 +17,7 @@ public class ResetDelivery {
 
     @Asynchronous
     public void request(String mail,UUID correlation) {
-        if (!delivery.isResolvable()) return;
+        if (!delivery.isResolvable() || !delivery.get().available()) return;
         var secret=OAuthSecret.generate();
         try (var db=database.getConnection();var q=db.prepareStatement("SELECT tt.iam_reset_request(?,?,?)")) {
             q.setString(1,mail); q.setBytes(2,IamCredentials.digest(secret.value())); q.setObject(3,correlation);
