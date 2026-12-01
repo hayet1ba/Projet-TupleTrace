@@ -8,6 +8,16 @@ Pour Hayet, demander le scope autonome `audit:read`, soumettre le PASETO via Bea
 
 Les erreurs JAX-RS utilisent application/problem+json avec type, title, status, instance et traceId. Le même UUID figure dans X-Correlation-ID. Le client utilise le statut et préserve le challenge Bearer. Les refus traités par le mécanisme Jakarta Security produisent aussi un problème générique. Les rejets Undertow avant l’application dépendent du conteneur. OAuth conserve ses erreurs protocolaires et ses réponses d’interaction HTML.
 
+## Vocabulaire de distribution (V15)
+
+Après V14, les services peuvent utiliser les événements de distribution de
+`AuditTrail.Event`. Pour les nouveaux ajouts, PostgreSQL refuse les types
+inconnus des familles `DISTRIBUTION`, `RECIPIENT`, `DOWNLOAD`, `COPY` et
+`REGISTRY`, et conserve `DOWNLOAD_SUCCEEDED` et `DOWNLOAD_FAILED`. Les
+anciennes lignes ne sont pas réévaluées (`NOT VALID`) ni réécrites. La
+contrainte s'applique à chaque nouvel ajout. Les autres familles, les
+droits d'accès et le format signé des checkpoints restent inchangés.
+
 ## Vérification et checkpoints
 
 AuditChain parcourt un SELECT trié. La représentation de V3 utilise le prédécesseur, deux entiers signés réseau de 64 bits (position et microsecondes depuis 2000-01-01 UTC), les UUID organisation/acteur optionnels, la corrélation obligatoire, la cible optionnelle et le type UTF-8. Un UUID optionnel a un octet de présence suivi des 16 octets si présent. La racine est constituée de 32 octets nuls. Les positions doivent croître strictement.

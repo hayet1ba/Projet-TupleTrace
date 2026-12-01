@@ -126,6 +126,20 @@ class RequestCorrelationTest {
         }
     }
 
+    @Test void distributionAuditVocabularyIsClosed() {
+        var families = Set.of("DISTRIBUTION", "RECIPIENT", "DOWNLOAD", "COPY", "REGISTRY");
+        var actual = java.util.Arrays.stream(AuditTrail.Event.values()).map(Enum::name)
+                .filter(name -> families.contains(name.split("_", 2)[0]))
+                .collect(java.util.stream.Collectors.toSet());
+        assertEquals(Set.of("DISTRIBUTION_PREPARED", "DISTRIBUTION_VALIDATED", "DISTRIBUTION_FAILED",
+                "DISTRIBUTION_REVOKED", "RECIPIENT_REGISTERED", "RECIPIENT_REVOKED", "DOWNLOAD_LINK_CREATED",
+                "COPY_DOWNLOADED", "COPY_DOWNLOAD_REFUSED", "REGISTRY_CORRECTION",
+                "DOWNLOAD_SUCCEEDED", "DOWNLOAD_FAILED"), actual);
+        for (String family : families) {
+            assertThrows(IllegalArgumentException.class, () -> AuditTrail.Event.valueOf(family + "_UNKNOWN"));
+        }
+    }
+
     @Test void missingContextFailsBeforeAnyJdbcCall() {
         var connection = stub(Connection.class, (p, method, args) -> { throw new AssertionError(method); });
         var id = UUID.randomUUID();

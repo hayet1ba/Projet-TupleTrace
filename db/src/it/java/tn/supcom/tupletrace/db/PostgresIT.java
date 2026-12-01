@@ -90,7 +90,7 @@ class PostgresIT {
         var migrations = flyway.info().all();
         var versions = java.util.Arrays.stream(migrations).filter(m -> m.getVersion() != null)
                 .map(m -> m.getVersion().getVersion()).collect(java.util.stream.Collectors.toSet());
-        for (int i = 1; i <= 13; i++) assertTrue(versions.contains(Integer.toString(i)), "Missing V" + i);
+        for (int i = 1; i <= 15; i++) assertTrue(versions.contains(Integer.toString(i)), "Missing V" + i);
         assertEquals(migrations.length, initialMigrations);
         for (var migration : migrations) assertTrue(migration.getState().isResolved() && migration.getState().isApplied());
         flyway.validate();
@@ -514,6 +514,54 @@ class PostgresIT {
             expectSqlState(db, "23503", append, original, actor);
             assertEquals(original, scalar(db, "SELECT organization_id FROM tt.audit_event WHERE actor_id=?::uuid", actor));
             db.rollback();
+        }
+    }
+
+    @Test
+    void distributionVocabularyAppendsThroughTheExistingAuditFunction() throws SQLException {
+        var known = java.util.List.of("DISTRIBUTION_PREPARED", "DISTRIBUTION_VALIDATED", "DISTRIBUTION_FAILED",
+                "DISTRIBUTION_REVOKED", "RECIPIENT_REGISTERED", "RECIPIENT_REVOKED", "DOWNLOAD_LINK_CREATED",
+                "COPY_DOWNLOADED", "COPY_DOWNLOAD_REFUSED", "REGISTRY_CORRECTION",
+                "DOWNLOAD_SUCCEEDED", "DOWNLOAD_FAILED");
+        UUID correlation = UUID.randomUUID();
+        UUID organization, actor;
+        try (var db = migrator()) {
+            organization = UUID.fromString(scalar(db, "INSERT INTO tt.organization(name) VALUES ('V15 fixture') RETURNING id"));
+            actor = UUID.fromString(scalar(db, """
+                    INSERT INTO tt.app_user(organization_id,email) VALUES (?,?) RETURNING id
+                    """, organization, UUID.randomUUID() + "@example.invalid"));
+        }
+        UUID target = UUID.randomUUID();
+        String append = "SELECT tt.append_audit_event(?,?,?,?,?)";
+        try (var db = application()) {
+            db.setAutoCommit(false);
+            for (var kind : known) execute(db, append, organization, actor, kind, correlation, target);
+            for (var kind : java.util.List.of("DISTRIBUTION_UNKNOWN", "RECIPIENT_UNKNOWN", "DOWNLOAD_UNKNOWN",
+                    "COPY_UNKNOWN", "REGISTRY_UNKNOWN", "DATASET_UNKNOWN", "COPY_DOWNLOADED\n")) {
+                expectSqlState(db, "23514", append, organization, actor, kind, correlation, target);
+            }
+            expectSqlState(db, "23503", append, organization, UUID.randomUUID(), known.getFirst(), correlation, target);
+            db.commit();
+        }
+        try (var db = migrator(); var query = db.prepareStatement("""
+                SELECT e.event_type, e.organization_id, e.actor_id, e.target_id, e.previous_hash,
+                       coalesce((SELECT p.event_hash FROM tt.audit_event p
+                                 WHERE p.sequence_no < e.sequence_no ORDER BY p.sequence_no DESC LIMIT 1),
+                                decode(repeat('00',32),'hex')) AS predecessor
+                FROM tt.audit_event e WHERE e.correlation_id=? ORDER BY e.sequence_no
+                """)) {
+            query.setObject(1, correlation);
+            try (var rows = query.executeQuery()) {
+                for (var kind : known) {
+                    assertTrue(rows.next());
+                    assertEquals(kind, rows.getString("event_type"));
+                    assertEquals(organization, rows.getObject("organization_id", UUID.class));
+                    assertEquals(actor, rows.getObject("actor_id", UUID.class));
+                    assertEquals(target, rows.getObject("target_id", UUID.class));
+                    assertArrayEquals(rows.getBytes("predecessor"), rows.getBytes("previous_hash"));
+                }
+                assertFalse(rows.next());
+            }
         }
     }
 
