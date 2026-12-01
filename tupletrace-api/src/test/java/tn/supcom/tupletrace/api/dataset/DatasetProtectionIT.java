@@ -258,11 +258,13 @@ class DatasetProtectionIT {
             assertArrayEquals(protected_.contentSha256().bytes(), MessageDigest.getInstance("SHA-256").digest(copy));
             assertFalse(java.util.Arrays.equals(plain, copy));
         }
-        // Rapport sans extrêmes, à toute profondeur (vérifié par PostgreSQL lui-même).
+        // Rapport sans extrêmes, à toute profondeur (vérifié par PostgreSQL lui-même). Pas d'opérateur
+        // @? ici : le pilote JDBC prendrait son « ? » pour un paramètre ; jsonb_path_exists est équivalent.
         for (var key : QualityReportJson.FORBIDDEN_KEYS) {
-            assertEquals("f", asMigrator("SELECT bool_or(quality_report @? ('lax $.**.' || ?)::jsonpath)"
+            assertEquals("f", asMigrator("SELECT bool_or(jsonb_path_exists(quality_report, ('lax $.**.' || ?)::jsonpath))"
                     + " FROM tt.dataset_protection WHERE dataset_id = ?", key, id), key);
         }
+        assertEquals("1", asMigrator("SELECT count(*) FROM tt.dataset_protection WHERE dataset_id = ?", id));
         assertEquals(String.valueOf(ROWS), asMigrator(
                 "SELECT quality_report->>'tuples' FROM tt.dataset_protection WHERE dataset_id = ?", id));
         assertTrue(filesIn(dataDir).stream().noneMatch(p -> p.getFileName().toString().endsWith(".tmp")));
