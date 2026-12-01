@@ -177,7 +177,7 @@ public final class OAuthHttpsChecks {
                 "redirect_uri",CALLBACK,"code",code,"code_verifier",verifier),null,200));
         assertEquals("datasets:import",token.getString("scope"));
         String bearer = token.getString("access_token");
-        send("/datasets",Map.of(),bearer,404); // Protected route, no deployed import handler.
+        send("/datasets",Map.of(),bearer,415); // Import handler is deployed: a non-multipart body is refused with 415.
         for (var route : List.of("GET /datasets","PUT /datasets","POST /datasets/import","GET /datasets/123")) {
             var parts = route.split(" ");
             var request = HttpRequest.newBuilder(URI.create(BASE+parts[1])).timeout(Duration.ofSeconds(15))
