@@ -9,7 +9,8 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 
-@WebFilter(urlPatterns = {"/api/auth/me", "/api/auth/logout", "/api/auth/factor/revoke", "/api/audit", "/api/datasets"})
+@WebFilter(urlPatterns = {"/api/auth/me", "/api/auth/logout", "/api/auth/factor/revoke", "/api/audit", "/api/datasets", "/api/datasets/*",
+        "/api/iam/access/*", "/api/iam/admin/*", "/api/iam/recovery"})
 public class OAuthCors implements Filter {
     private static final class Config {
         private static final PublicClientRegistry CLIENTS = load();
@@ -23,7 +24,19 @@ public class OAuthCors implements Filter {
     static PublicClientRegistry configuredClients() { return Config.CLIENTS; }
 
     static boolean resource(String path) {
-        return "/api/datasets".equals(path) || "/api/audit".equals(path) || "/api/auth/me".equals(path) || "/api/auth/logout".equals(path) || "/api/auth/factor/revoke".equals(path);
+        return allowsMethod(path, "GET") || allowsMethod(path, "POST");
+    }
+
+    static boolean allowsMethod(String path, String method) {
+        if (AccountAuthentication.datasetScope(method, path) != null) return true;
+        return switch (path) {
+            case "/api/auth/me", "/api/audit" -> "GET".equals(method);
+            case "/api/auth/logout", "/api/auth/factor/revoke", "/api/iam/recovery",
+                 "/api/iam/access/activate", "/api/iam/access/reset", "/api/iam/access/request-reset",
+                 "/api/iam/admin/invite", "/api/iam/admin/grant", "/api/iam/admin/remove",
+                 "/api/iam/admin/suspend", "/api/iam/admin/revoke" -> "POST".equals(method);
+            default -> false;
+        };
     }
 
     static boolean responseHeaders(HttpServletRequest req, HttpServletResponse res) {
@@ -40,14 +53,15 @@ public class OAuthCors implements Filter {
             throws IOException, ServletException {
         var req = (HttpServletRequest) request;
         var res = (HttpServletResponse) response;
-        boolean allowed = responseHeaders(req, res);
+        String path = req.getRequestURI().substring(req.getContextPath().length());
+        boolean allowed = resource(path) && responseHeaders(req, res);
         if (!"OPTIONS".equals(req.getMethod())) { chain.doFilter(req,res); return; }
         res.setHeader("Cache-Control","no-store");
         res.addHeader("Vary", "Access-Control-Request-Method");
         res.addHeader("Vary", "Access-Control-Request-Headers");
-        String method = Set.of("/api/auth/me","/api/audit").contains(req.getRequestURI().substring(req.getContextPath().length())) ? "GET" : "POST";
+        String method = req.getHeader("Access-Control-Request-Method");
         String headers = req.getHeader("Access-Control-Request-Headers");
-        if (!allowed || !method.equals(req.getHeader("Access-Control-Request-Method")) ||
+        if (!allowed || !allowsMethod(path, method) ||
                 (headers != null && !Arrays.stream(headers.split(",")).map(String::strip)
                     .allMatch(h -> h.equalsIgnoreCase("Authorization") || h.equalsIgnoreCase("Content-Type")))) {
             res.setStatus(403);

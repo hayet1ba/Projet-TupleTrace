@@ -108,7 +108,7 @@ public class IamResource {
         var data=fields(req,input,keys);
         if(data==null) return status(400);
         boolean invite=action.equals("invite");
-        if(invite && !delivery.isResolvable()) return status(503);
+        if(invite && (!delivery.isResolvable() || !delivery.get().available())) return status(503);
         var secret=invite?OAuthSecret.generate():null;
         String recipient;
         UUID target;

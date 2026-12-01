@@ -82,6 +82,62 @@ Revue ciblée sur 0ec6c7e : Codex a préparé le parcours HTTPS PROPRIETAIRE ave
 
 Codex a contribué au cycle de vie IAM, à sa migration V13, à la preuve OAuth distincte pour les codes de secours, aux règles datasets convenues et aux tests. La PR #20 a été intégrée par fast-forward. La qualification locale de cette révision compte 285 tests réussis (12 domaine, 168 QIM, 36 sécurité, 69 API), dont 42 tests ciblés également exécutés séparément. Les huit sources postgres-it ont compilé. Les scénarios SQL et HTTPS restent à exécuter après V12. Le transport IamDelivery n’a été exercé qu’en test isolé. La nomination aux rôles privilégiés reste soumise à un processus séparé.
 
+### 3.6 Blocs D et E autonomes
+
+Codex a contribué au transport IAM configurable, au provisionnement local, au
+démarrage VS Code, aux sondes TLS, à la maintenance OAuth et des checkpoints,
+aux scripts de sauvegarde et de restauration, et au diagnostic WildFly de CI.
+Les guides décrivent les contrats navigateur et métier, les accès opérateur et
+les étapes de qualification qui restent propres à chaque environnement.
+
+La qualification sur PostgreSQL 17.12 dédié a exécuté 329 tests Maven (289
+unitaires et d’architecture, 40 d’intégration), sans échec ni test ignoré.
+Flyway a appliqué et validé V1 à V13 sur la base jetable. Six tests Python des
+outils d’exploitation et quatre tests du vérificateur WAR ont également réussi.
+Les utilitaires Java d’opérateur ont compilé. Un laboratoire WildFly 42 a
+validé les négociations TLS 1.2 et 1.3 avec validation du certificat et du nom,
+la connexion du pool JTA, OAuthHttpsChecks et le rechargement du serveur.
+La restauration sur un second cluster a retrouvé l’historique Flyway et la
+ligne synthétique. La purge a été exercée sur un lot vide. La base de
+développement est restée à V11. SMTP, la programmation des tâches et le
+basculement des secrets applicatifs vers Elytron restent à qualifier.
+
+#### Revue corrective D+E
+
+Codex a resserré la liste d'environnement WildFly et les gardes de cible,
+ajouté le reçu de sauvegarde et mutualisé la validation SMTP. Les tests
+couvrent la boîte locale, les refus de configuration, le reçu de migration
+et les publications concurrentes. Le diagnostic CI est tenté avant l'arrêt
+en cas d'échec. Les définitions de tâches restent désactivées.
+
+La qualification PostgreSQL 17.12 sur la base 2386eee compte 333 tests
+Maven réussis, dont 40 d'intégration. Les 8 tests IAM ciblés, les 16 gardes
+PowerShell, les 10 tests SRE Python et les 4 tests du contrôle WAR ont réussi.
+Le laboratoire a purgé 101 interactions synthétiques par lots 100 puis 1
+en conservant un code consommé et une interaction récente. Il a publié
+deux reçus Ed25519 et refusé un reçu altéré. L'archive synthétique entière
+a été décodée et sa copie tronquée refusée. WildFly isolé a validé les alias
+Credential Store du DataSource, du magasin TLS et du gestionnaire de clés,
+le pool JDBC et TLS 1.2/1.3 après rechargement. Aucun serveur permanent, SMTP
+réel, support d'ancrage externe ou sauvegarde EFS réelle n'a été qualifié.
+Le SCA hors ligne a été bloqué par un plugin absent. CodeQL reste à exécuter.
+
+#### Clôture collaborative D+E
+
+Sur 4b2bde5, Codex a ajusté le précontrôle CORS aux méthodes des routes
+datasets et IAM déjà publiées. Les origines restent dérivées des callbacks
+OAuth HTTPS enregistrés. Le lanceur et son coffre DPAPI acceptent le mot de
+passe de marking.p12 sans transmettre les identifiants opérateur. Les
+contrats restant à coordonner sont dans docs/INTEGRATION-DE-CHAIMA.md.
+
+La qualification Maven intégrée compte 377 tests réussis, dont 48
+d'intégration sur PostgreSQL jetable, sans échec ni test ignoré. Les
+14 tests Python et 17 gardes PowerShell ont réussi et le WAR a été contrôlé.
+Sur le lockfile officiel, npm ci et les 65 tests React ont réussi. La
+génération du service worker a été bloquée par Windows Application Control
+sur le binaire natif de Rollup. Aucun parcours réel dans le navigateur ni
+déploiement collaboratif n'est présenté comme qualifié.
+
 ## 4. Signatures des membres
 
 En inscrivant nos noms ci-dessous dans le commit de validation, nous signons électroniquement ce document et nous engageons sur l'exactitude des informations fournies.
