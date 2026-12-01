@@ -21,11 +21,16 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Vérifications HTTPS après déploiement sur le serveur et la base jetables du job build. */
 public final class AccountApiChecks {
+    private static final String CORRELATION = "X-Correlation-ID";
+    private static final String CLIENT_CORRELATION = "11111111-1111-4111-8111-111111111111";
     private final Connection operator;
     private final HttpClient client;
     private final UUID user = UUID.randomUUID(), org = UUID.randomUUID(), other = UUID.randomUUID();
     private final String email = user + "@example.invalid";
-    private final String password = UUID.randomUUID().toString();
+    private final String password = "TupleTrace-fixture-\u00e9-\ud83d\udd12";
+    // Raw credential generated with bcprov-jdk18on 1.87, frozen in PasswordHasherTest.
+    private static final String HISTORICAL_SALT = "101112131415161718191a1b1c1d1e1f";
+    private static final String HISTORICAL_VERIFIER = "79d3c37210e0b7cee2cd4f4e9f86c1eebe76a7aac3b07547578cd588fa4667b5";
 
     private AccountApiChecks(Connection operator, HttpClient client) {
         this.operator = operator;
@@ -33,6 +38,8 @@ public final class AccountApiChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        boolean timingOnly = args.length == 2 && "--timing".equals(args[1]);
+        if (args.length != 1 && !timingOnly) throw new IllegalArgumentException("Expected trust store and optional --timing");
         var trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         trust.init(KeyStore.getInstance(Path.of(args[0]).toFile(), (char[]) null));
         var tls = SSLContext.getInstance("TLS");
@@ -43,6 +50,10 @@ public final class AccountApiChecks {
              var row = check.executeQuery("SELECT current_database()")) {
             assertTrue(row.next());
             assertEquals("tupletrace_test", row.getString(1));
+            if (timingOnly) {
+                new LoginTimingChecks(db, client).run();
+                return;
+            }
             new AccountApiChecks(db, client).run();
         }
         System.out.println("Contrôles HTTPS des comptes, des rôles, des organisations et des jetons réussis.");
@@ -57,11 +68,12 @@ public final class AccountApiChecks {
 
     private HttpResponse<String> request(String path, String json, String bearer, int expected) throws Exception {
         var req = HttpRequest.newBuilder(URI.create("https://localhost:8443/api" + path)).timeout(Duration.ofSeconds(10));
+        req.header(CORRELATION, CLIENT_CORRELATION);
         if (json != null) req.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json));
         if (bearer != null) req.header("Authorization", "Bearer " + bearer);
         var result = client.send(req.build(), HttpResponse.BodyHandlers.ofString());
         if (expected != 0) assertEquals(expected, result.statusCode(), path);
-        if (json != null) assertEquals("no-store", result.headers().firstValue("Cache-Control").orElse(""));
+        assertEquals("no-store", result.headers().firstValue("Cache-Control").orElse(""), path);
         return result;
     }
 
@@ -76,7 +88,8 @@ public final class AccountApiChecks {
     }
 
     private String login(String name, String supplied, String otp, int expected) throws Exception {
-        String body = credentials(name, supplied, otp, expected).body();
+        var response = credentials(name, supplied, otp, expected);
+        String body = response.body();
         if (expected == 202) {
             try (var reader = Json.createReader(new StringReader(body))) {
                 var challenge = reader.readObject();
@@ -86,10 +99,25 @@ public final class AccountApiChecks {
             return null;
         }
         if (expected != 200) {
-            assertTrue(body.isBlank());
+            problem(body, expected, response.headers());
             return null;
         }
         return accessToken(body);
+    }
+
+    static void problem(String body, int status, java.net.http.HttpHeaders headers) {
+        assertTrue(headers.firstValue("Content-Type").orElseThrow().startsWith("application/problem+json"));
+        String id = UUID.fromString(headers.firstValue("X-Correlation-ID").orElseThrow()).toString();
+        try (var reader = Json.createReader(new StringReader(body))) {
+            var p = reader.readObject();
+            assertEquals(Set.of("type","title","status","instance","traceId"), p.keySet());
+            assertEquals("about:blank", p.getString("type"));
+            assertEquals(status, p.getInt("status"));
+            assertEquals(Map.of(400,"Bad Request",401,"Unauthorized",403,"Forbidden",404,"Not Found",409,"Conflict",
+                    429,"Too Many Requests",500,"Internal Server Error",503,"Service Unavailable").get(status), p.getString("title"));
+            assertEquals("urn:uuid:" + id, p.getString("instance"));
+            assertEquals(id, p.getString("traceId"));
+        }
     }
 
     private static String accessToken(String body) {
@@ -138,13 +166,25 @@ public final class AccountApiChecks {
         }
     }
 
+    private static UUID correlationId(HttpResponse<String> response) {
+        var values = response.headers().allValues(CORRELATION);
+        assertEquals(1, values.size(), CORRELATION);
+        var value = values.getFirst();
+        var id = UUID.fromString(value);
+        assertEquals(id.toString(), value);
+        assertEquals(4, id.version());
+        assertNotEquals(CLIENT_CORRELATION, value);
+        return id;
+    }
+
     private void checkEvent(HttpResponse<String> response, String kind, UUID actor, UUID organization, UUID target)
             throws SQLException {
-        var correlation = UUID.fromString(response.headers().firstValue("X-Correlation-ID").orElseThrow());
+        var correlation = correlationId(response);
         try (var stmt = operator.prepareStatement("""
-                SELECT event_type,actor_id,organization_id,target_id FROM tt.audit_event WHERE correlation_id=?
+                SELECT event_type,actor_id,organization_id,target_id FROM tt.audit_event WHERE correlation_id=? AND event_type=?
                 """)) {
             stmt.setObject(1, correlation);
+            stmt.setString(2, kind);
             try (var row = stmt.executeQuery()) {
                 assertTrue(row.next());
                 assertEquals(kind, row.getString(1));
@@ -156,18 +196,43 @@ public final class AccountApiChecks {
         }
     }
 
+    private void assertNoSuccess(HttpResponse<String> response, String successEvent) throws SQLException {
+        try (var query = operator.prepareStatement("SELECT 1 FROM tt.audit_event WHERE correlation_id=? AND event_type=?")) {
+            query.setObject(1, correlationId(response));
+            query.setString(2, successEvent);
+            try (var rows = query.executeQuery()) {
+                assertFalse(rows.next());
+            }
+        }
+    }
+
     private void checkScope(String token) throws Exception {
         var foreign = request("/organizations/" + other, null, token, 404);
         var missing = request("/organizations/" + UUID.randomUUID(), null, token, 404);
-        assertTrue(foreign.body().isEmpty() && missing.body().isEmpty());
+        problem(foreign.body(), 404, foreign.headers());
+        problem(missing.body(), 404, missing.headers());
         assertEquals("no-store", foreign.headers().firstValue("Cache-Control").orElseThrow());
         checkEvent(foreign, "IAM_ORGANIZATION_NOT_FOUND", user, org, null);
+    }
+
+    private void assertProfile(HttpResponse<String> response, UUID account, UUID organization, String... roles) {
+        assertTrue(response.headers().firstValue("Content-Type").orElseThrow().startsWith("application/json"));
+        try (var reader = Json.createReader(new StringReader(response.body()))) {
+            var profile = reader.readObject();
+            assertEquals(Set.of("id", "org", "roles"), profile.keySet());
+            assertEquals(account.toString(), profile.getString("id"));
+            assertEquals(organization.toString(), profile.getString("org"));
+            var expectedRoles = Json.createArrayBuilder();
+            for (String role : roles) expectedRoles.add(role);
+            assertEquals(expectedRoles.build(), profile.getJsonArray("roles"));
+        }
     }
 
     private void run() throws Exception {
         update("INSERT INTO tt.organization(id,name,status) VALUES (?,'A','ACTIVE'),(?,'B','ACTIVE')", org, other);
         update("INSERT INTO tt.app_user(id,email,organization_id,status) VALUES (?,?,?,'ACTIVE')", user,email,org);
-        PasswordAccounts.enroll(operator, user, password.toCharArray());
+        update("INSERT INTO tt.password_credential(user_id,salt,verifier) VALUES (?,decode(?,'hex'),decode(?,'hex'))",
+                user, HISTORICAL_SALT, HISTORICAL_VERIFIER);
         String grant = "INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'AUDITEUR')";
         UUID colleague = UUID.randomUUID();
         String colleagueEmail = colleague + "@example.invalid";
@@ -180,6 +245,35 @@ public final class AccountApiChecks {
         login("unknown-" + email, password, 401);
         request("/auth/login", "{\"email\":\"x\",\"password\":\"x\",\"roles\":[\"AUDITEUR\"]}", null, 400);
         String token = login(email, password, 200);
+        // The standalone db runner already supplies JDBC, JUnit and the security module.
+        // Load the API test fixture built by the same reactor without adding a WAR dependency.
+        var paths = new java.net.URL[] {
+                Path.of("tupletrace-api/target/classes").toUri().toURL(),
+                Path.of("tupletrace-api/target/test-classes").toUri().toURL()
+        };
+        try (var api = new java.net.URLClassLoader(paths, AccountApiChecks.class.getClassLoader())) {
+            var checks = api.loadClass("tn.supcom.tupletrace.api.AuditTransactionChecks");
+            checks.getMethod("run", Connection.class, AccessTokens.Identity.class)
+                    .invoke(null, operator, tokens(Clock.systemUTC()).verify(token));
+        }
+        var anonymous = request("/auth/me", null, null, 401);
+        assertEquals("Bearer realm=\"TupleTrace\"", anonymous.headers().firstValue("WWW-Authenticate").orElseThrow());
+        request("/auth/me", null, "invalid", 401);
+        var profile = request("/auth/me", null, token, 200);
+        assertNotEquals(correlationId(anonymous), correlationId(profile));
+        assertProfile(profile, user, org);
+        try (var stmt = operator.prepareStatement("""
+                SELECT profile,encode(salt,'hex'),encode(verifier,'hex')
+                FROM tt.password_credential WHERE user_id=?
+                """)) {
+            stmt.setObject(1, user);
+            try (var row = stmt.executeQuery()) {
+                assertTrue(row.next());
+                assertEquals("argon2id-v19-m65536-t3-p1", row.getString(1));
+                assertEquals(HISTORICAL_SALT, row.getString(2));
+                assertEquals(HISTORICAL_VERIFIER, row.getString(3));
+            }
+        }
         String mine = "/organizations/" + org;
         request(mine, null, null, 401);
         checkEvent(request("/private", null, token, 403), "IAM_AUTHORIZATION_DENIED", user, org, null);
@@ -191,6 +285,7 @@ public final class AccountApiChecks {
         for (String role : List.of("ADMINISTRATEUR", "PROPRIETAIRE", "AUDITEUR")) {
             update("UPDATE tt.role_assignment SET role_name=? WHERE user_id=?", role, user);
             request(mine, null, token, 401);
+            request("/auth/me", null, token, 401);
             login(email, password, 202);
             login(email, password, "000000", 401);
         }
@@ -207,6 +302,23 @@ public final class AccountApiChecks {
         login(email, password, 202);
         String accepted = TotpFactor.code(seed, step());
         token = concurrentLogin(accepted);
+        assertProfile(request("/auth/me", null, token, 200), user, org, "AUDITEUR");
+        var signer = tokens(Clock.systemUTC());
+        String auditToken = signer.issueOAuth(operator,user,org,signer.verify(token).proof(),"audit:read");
+        var page = request("/audit?limit=1",null,auditToken,200);
+        try (var reader = Json.createReader(new StringReader(page.body()))) {
+            var entries = reader.readArray();
+            assertEquals(1,entries.size());
+            assertEquals(Set.of("position","traceId","event","occurredAt"),entries.getJsonObject(0).keySet());
+        }
+        request("/audit?limit=101",null,auditToken,400);
+        request("/audit?organization="+other,null,auditToken,400);
+        for (String query : List.of("limit=1&limit=2","after=0&after=0","after=-1","limit=0",
+                "limit=abc","after=9223372036854775808","limit=2147483648")) {
+            var invalid = request("/audit?"+query,null,auditToken,400);
+            problem(invalid.body(),400,invalid.headers());
+        }
+        request("/audit",null,token,403);
         login(email, password, accepted, 401);
         request("/private", null, token, 200);
         var metadata = request(mine, null, token, 200);
@@ -224,28 +336,37 @@ public final class AccountApiChecks {
         login(colleagueEmail, colleaguePassword, TotpFactor.code(colleagueSeed, step()), 401);
         update("UPDATE tt.totp_factor SET window_start=now()-interval '5 minutes' WHERE user_id=?", colleague);
         String otherToken = login(colleagueEmail, colleaguePassword, TotpFactor.code(colleagueSeed,step()), 200);
+        assertProfile(request("/auth/me?user=" + user + "&organization=" + org, null, otherToken, 200),
+                colleague, other, "AUDITEUR");
         request("/organizations/" + other, null, otherToken, 200);
         request(mine, null, otherToken, 404);
         request("/private", null, null, 401);
         for (String role : List.of("PROPRIETAIRE", "ADMINISTRATEUR", "GESTIONNAIRE", "ENQUETEUR", "DESTINATAIRE")) {
             update("UPDATE tt.role_assignment SET role_name=? WHERE user_id=?", role, user);
+            assertProfile(request("/auth/me", null, token, 200), user, org, role);
             request("/private", null, token, 403);
             checkEvent(request(mine, null, token, 403), "IAM_AUTHORIZATION_DENIED", user, org, null);
             checkScope(token);
         }
         update("UPDATE tt.role_assignment SET role_name='AUDITEUR' WHERE user_id=?", user);
+        update("INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'ENQUETEUR')", org, user);
+        assertProfile(request("/auth/me", null, token, 200), user, org, "AUDITEUR", "ENQUETEUR");
         request(mine, null, token, 200);
         update("DELETE FROM tt.role_assignment WHERE user_id=?", user);
+        assertProfile(request("/auth/me", null, token, 200), user, org);
         request(mine, null, token, 403);
         update("UPDATE tt.app_user SET organization_id=? WHERE id=?", other,user);
+        request("/auth/me", null, token, 401);
         request("/private", null, token, 401);
         update("UPDATE tt.app_user SET organization_id=? WHERE id=?", org,user);
         update(grant, org, user);
         update("UPDATE tt.app_user SET status='SUSPENDED' WHERE id=?", user);
+        request("/auth/me", null, token, 401);
         login(email, password, TotpFactor.code(seed, step() + 1), 401);
         request(mine, null, token, 401);
         update("UPDATE tt.app_user SET status='ACTIVE' WHERE id=?", user);
         update("UPDATE tt.organization SET status='SUSPENDED' WHERE id=?", org);
+        request("/auth/me", null, token, 401);
         login(email, password, TotpFactor.code(seed, step() + 1), 401);
         request(mine, null, token, 401);
         update("UPDATE tt.organization SET status='ACTIVE' WHERE id=?", org);
@@ -255,6 +376,7 @@ public final class AccountApiChecks {
         String second = login(email, password, TotpFactor.code(seed, step() + 1), 200);
         update("INSERT INTO tt.revoked_access_token(token_id,expires_at) VALUES (?,?)",
                 identity.tokenId(), Timestamp.from(identity.expiresAt()));
+        request("/auth/me", null, token, 401);
         request("/private", null, token, 401);
         request("/private", null, second, 200);
         var past = tokens(Clock.offset(Clock.systemUTC(), Duration.ofMinutes(-16)));
@@ -285,9 +407,13 @@ public final class AccountApiChecks {
         String audit = "tt.append_audit_event(uuid,uuid,text,uuid,uuid)";
         update("REVOKE EXECUTE ON FUNCTION " + audit + " FROM tt_app");
         try {
-            assertTrue(request("/auth/logout", "{}", second, 500).body().isBlank());
+            var failedLogout = request("/auth/logout", "{}", second, 500);
+            assertNoSuccess(failedLogout, "IAM_LOGOUT");
+            problem(failedLogout.body(), 500, failedLogout.headers());
             request(mine, null, second, 200);
-            assertTrue(request("/auth/factor/revoke", "{}", second, 500).body().isBlank());
+            var failedRevocation = request("/auth/factor/revoke", "{}", second, 500);
+            problem(failedRevocation.body(), 500, failedRevocation.headers());
+            assertNoSuccess(failedRevocation, "IAM_FACTOR_REVOKED");
         } finally {
             update("GRANT EXECUTE ON FUNCTION " + audit + " TO tt_app");
         }
@@ -303,6 +429,7 @@ public final class AccountApiChecks {
             }
         }
         assertEquals(204, revoked.statusCode());
+        request("/auth/me", null, second, 401);
         request("/private", null, second, 401);
         login(email, password, 202);
         login(email, password, TotpFactor.code(seed,step()), 401);

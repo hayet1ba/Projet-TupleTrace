@@ -54,6 +54,15 @@
   </security-constraint>
   <security-constraint>
     <web-resource-collection>
+      <web-resource-name>Profil du compte connecté</web-resource-name>
+      <url-pattern>/api/auth/me</url-pattern>
+      <http-method>GET</http-method>
+    </web-resource-collection>
+    <auth-constraint><role-name>**</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection>
       <web-resource-name>Session du compte</web-resource-name>
       <url-pattern>/api/auth/logout</url-pattern>
       <url-pattern>/api/auth/factor/revoke</url-pattern>
@@ -62,7 +71,67 @@
     <auth-constraint><role-name>**</role-name></auth-constraint>
     <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
   </security-constraint>
+  <security-constraint>
+    <web-resource-collection>
+      <web-resource-name>OAuth authorization</web-resource-name>
+      <url-pattern>/api/oauth/authorize</url-pattern><http-method>GET</http-method>
+    </web-resource-collection>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection>
+      <web-resource-name>OAuth interaction</web-resource-name>
+      <url-pattern>/api/oauth/interaction</url-pattern><http-method>GET</http-method><http-method>POST</http-method>
+    </web-resource-collection>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection>
+      <web-resource-name>OAuth token</web-resource-name>
+      <url-pattern>/api/oauth/token</url-pattern><http-method>POST</http-method>
+    </web-resource-collection>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection>
+      <web-resource-name>OAuth bearer CORS preflight</web-resource-name>
+      <url-pattern>/api/auth/me</url-pattern><url-pattern>/api/auth/logout</url-pattern>
+      <url-pattern>/api/auth/factor/revoke</url-pattern><url-pattern>/api/audit</url-pattern><url-pattern>/api/datasets</url-pattern><http-method>OPTIONS</http-method>
+    </web-resource-collection>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection><web-resource-name>Audit</web-resource-name><url-pattern>/api/audit</url-pattern><http-method>GET</http-method></web-resource-collection>
+    <auth-constraint><role-name>AUDITEUR</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
   <security-role><role-name>AUTHENTICATED_ACCOUNT</role-name></security-role>
+  <security-constraint>
+    <web-resource-collection><web-resource-name>Dataset collection</web-resource-name><url-pattern>/api/datasets</url-pattern><http-method>POST</http-method><http-method>GET</http-method></web-resource-collection>
+    <auth-constraint><role-name>PROPRIETAIRE</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection><web-resource-name>Dataset item routes</web-resource-name><url-pattern>/api/datasets/*</url-pattern><http-method>GET</http-method><http-method>POST</http-method></web-resource-collection>
+    <auth-constraint><role-name>PROPRIETAIRE</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection><web-resource-name>IAM administration</web-resource-name><url-pattern>/api/iam/admin/*</url-pattern><http-method>POST</http-method></web-resource-collection>
+    <auth-constraint><role-name>ADMINISTRATEUR</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection><web-resource-name>IAM recovery codes</web-resource-name><url-pattern>/api/iam/recovery</url-pattern><http-method>POST</http-method></web-resource-collection>
+    <auth-constraint><role-name>AUTHENTICATED_ACCOUNT</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection><web-resource-name>IAM access</web-resource-name><url-pattern>/api/iam/access/*</url-pattern><http-method>POST</http-method></web-resource-collection>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-role><role-name>ADMINISTRATEUR</role-name></security-role>
+  <security-role><role-name>PROPRIETAIRE</role-name></security-role>
   <security-role><role-name>AUDITEUR</role-name></security-role>
   <deny-uncovered-http-methods/>
 </web-app>

@@ -1,6 +1,33 @@
 # Authentification des comptes TupleTrace
 
-## Connexion et accès HTTPS
+## Serveur OAuth et client React/PWA
+
+Le WAR est déployé à la racine. Configurer `TT_OAUTH_CALLBACKS` au démarrage de WildFly avec les URI HTTPS complètes autorisées pour `tupletrace-pwa`, séparées par des espaces. Une configuration vide ferme les inscriptions. Le client est public. L'émetteur et l'audience PASETO sont les valeurs serveur existantes `TT_TOKEN_ISSUER` et `TT_TOKEN_AUDIENCE`.
+
+1. React génère un verifier aléatoire, le challenge S256 et un state à usage unique. Conserver temporairement verifier et state par onglet et par interaction pendant la navigation.
+2. Naviguer vers `GET /api/oauth/authorize` avec `response_type=code`, `client_id`, `redirect_uri`, `state`, `code_challenge`, `code_challenge_method=S256` et éventuellement `scope`.
+3. Le navigateur suit le 303 vers `/api/oauth/interaction`. Le serveur héberge les formulaires de connexion, MFA et consentement. Le cookie `__Host-tt-oauth` est Secure, HttpOnly, SameSite=Lax et lié à la dernière interaction ouverte dans ce navigateur. Chaque phase a son jeton CSRF. L'interaction expire après cinq minutes.
+4. Le callback reçoit `code` et `state`, ou `error` et le state valide. Vérifier le state avant l'échange, effacer les paramètres du callback et libérer les données temporaires. Une erreur sur le client ou le callback est affichée localement par le serveur.
+5. Envoyer `POST /api/oauth/token` en `application/x-www-form-urlencoded` avec `grant_type=authorization_code`, `code`, `client_id`, `redirect_uri` identique et `code_verifier`. Le code expire après 60 secondes. Utiliser un POST simple sans authentification du client. La réponse JSON contient `access_token`, `token_type=Bearer`, `expires_in` en secondes et le scope accordé lorsqu'il existe. Un rejeu correctement lié révoque le jeton associé. Après une réponse perdue, recommencer une autorisation.
+6. Garder l'access token en mémoire et envoyer `Authorization: Bearer …` aux ressources autorisées. Exclure OAuth et IAM du cache du Service Worker. Ne pas collecter les corps, cookies, en-têtes d'autorisation ou URL de callback dans la télémétrie.
+
+Le scope `profile` ouvre `GET /api/auth/me`. Le scope distinct `mfa:revoke` ouvre `POST /api/auth/factor/revoke` sous réserve de la preuve MFA récente exigée par l'IAM. Combiner les scopes avec une espace. Sans scope, seul `POST /api/auth/logout` est disponible. Le contrôle des scopes précède les contrôles RBAC/ABAC. Ces scopes n'ouvrent aucune API métier. Les réponses OAuth portent `Cache-Control: no-store` et `Pragma: no-cache`. CORS autorise les origines HTTPS enregistrées pour l'échange et les appels Bearer documentés.
+
+### Confiance, rétention et préparation de la production
+
+Le paramètre `state` contient de 1 à 512 caractères ASCII imprimables (espace à tilde inclus). Une valeur absente, dupliquée ou invalide ne doit pas être renvoyée au callback. Le registre Java vérifie l’URI HTTPS exacte avant l’écriture. La contrainte SQL sur l’URI constitue un contrôle de forme supplémentaire.
+
+Les fonctions OAuth appartiennent à `tt_migrator`. Le rôle `tt_app` reçoit uniquement les droits d’exécution nécessaires. La fonction interne `oauth_member` reste inaccessible à ce rôle. Le serveur est responsable du registre des callbacks et de la provenance des preuves IAM. Les contraintes SQL contrôlent la forme et les transitions. `oauth_attach` accepte les identifiants techniques fournis par le serveur pour un code consommé encore sans jeton associé. Elle ne vérifie ni la signature PASETO ni l’identité de la transaction ayant consommé le code. L’appelant de confiance doit effectuer consommation, signature, association et audit sur la même connexion enrôlée. Isoler les identifiants de `tt_app` des clients et des composants non autorisés.
+
+Avant ouverture au trafic public, limiter la cadence de création des interactions sur `/authorize` et fixer un budget de stockage. Mettre en place et superviser une purge par lots bornés, en ignorant les lignes verrouillées. Une interaction expirée sans code peut être supprimée. Pour une interaction émise, tenir compte de l’expiration propre du code et de la suppression en cascade. Garder un code consommé et son association au moins jusqu’à l’expiration du jeton, prolongée de la fenêtre de détection du rejeu retenue pour le déploiement. V9 ne lance aucune purge automatique.
+
+## Compatibilité temporaire du login JSON
+
+Le profil de production par défaut ferme le login direct et refuse les anciens Bearer sans scope OAuth. Pour les fixtures et le développement local isolé, démarrer le serveur avec `TT_PROFILE=isolated-development` et le lier à la boucle locale, sans proxy public. L'adresse du pair et celle du listener doivent toutes deux être locales. Après migration du client de Hayet, retirer cette exception, son entrée dans `web.xml` et la branche d'acceptation des jetons historiques. Migrer d'abord les vérifications historiques `AccountApiChecks` vers des échanges OAuth équivalents.
+
+Un reverse proxy ou un tunnel local peut présenter une adresse de boucle locale pour une requête distante. Les deux vérifications d’adresse ne distinguent alors plus le navigateur local du pair relayé. Réserver ce profil à une machine isolée sans relais entrant et conserver le profil production derrière tout proxy partagé ou exposé.
+
+## Connexion et accès HTTPS en développement isolé
 
 `POST /api/auth/login` accepte un objet JSON de 8 192 octets au plus, avec deux chaînes obligatoires, `email` et `password`, et une chaîne facultative `otp`. Les doublons et les champs supplémentaires sont refusés. Fournir les identifiants dans le corps HTTPS. L'origine utilisée par le limiteur est celle du pair réseau observé par Undertow. Éviter toute journalisation des corps de connexion et de l'en-tête Authorization dans un proxy ou une sonde.
 
@@ -21,7 +48,7 @@ Appliquer les migrations jusqu'à V8, déployer le pilote JDBC et configurer la 
 
 ## Autorisations et journal IAM
 
-Pour un compte authentifié, une organisation étrangère ou inconnue donne la même réponse 404 vide, y compris si le rôle AUDITEUR manque. Pour sa propre organisation, l'EJB vérifie AUDITEUR et renvoie 403 si ce rôle manque. La déconnexion et le retrait du facteur utilisent exclusivement le compte, le jeton et le facteur de l'identité vérifiée.
+Pour un compte authentifié, une organisation étrangère ou inconnue donne le même statut 404 et les mêmes champs Problem Details génériques (avec une corrélation propre à chaque requête), y compris si le rôle AUDITEUR manque. Pour sa propre organisation, l'EJB vérifie AUDITEUR et renvoie 403 si ce rôle manque. La déconnexion et le retrait du facteur utilisent exclusivement le compte, le jeton et le facteur de l'identité vérifiée.
 
 Les refus d'autorisation REST des comptes authentifiés, les refus de périmètre, la déconnexion et la révocation du facteur alimentent le journal chaîné. L'en-tête `X-Correlation-ID` permet de retrouver l'événement. Pour les deux mutations, le changement et l'écriture d'audit sont validés dans la même transaction. V8 vérifie l'organisation de l'acteur à l'ajout de l'événement. Un transfert ultérieur du compte conserve cet historique.
 
@@ -64,6 +91,22 @@ V5 conserve les identités et les affectations de rôles existantes. Un compte c
 
 `PasswordAccounts.verify(email, password, peer, correlation)` est un service interne. Lui fournir la datasource applicative en dehors d'une transaction JTA ambiante, l'adresse réseau du pair observée par le serveur et un UUID de corrélation. La connexion JDBC réservée à l'appel gère sa transaction. Le résultat `VERIFIED` identifie exclusivement un premier facteur réussi. La vérification exige un utilisateur actif, une organisation active et un vérificateur. La base normalise le courriel comme en V1. Un compte inconnu, suspendu, fermé, invité ou sans mot de passe et une saisie incorrecte donnent tous `DENIED`, sans UUID. Les tentatives admises passent par un calcul Argon2id de même coût, y compris avec un vérificateur factice en l'absence de compte utilisable. La comparaison des 32 octets utilise `MessageDigest.isEqual`.
 
+## Mesure des temps de connexion
+
+Le mode `--timing` mesure le POST HTTPS de connexion sur la boucle locale. Utiliser la configuration d'intégration du job `build` avec un WildFly déployé, une base PostgreSQL jetable `tupletrace_test` migrée par le profil `postgres-it`, son magasin de confiance et les variables `TT_JDBC_URL` et `TT_MIGRATION_PASSWORD`. Le scénario d'autorisation ordinaire exerce lui-même le quota par origine ; lancer chaque répétition statistique dans un environnement de test indépendant.
+
+```powershell
+$deps = (Get-Content db/target/account-api-classpath -Raw).Trim()
+$trust = Join-Path $env:JBOSS_HOME 'standalone/configuration/application.keystore'
+java -cp "db/target/test-classes;$deps" tn.supcom.tupletrace.db.AccountApiChecks $trust --timing
+```
+
+Chaque paire utilise deux identifiants synthétiques de même longueur, chacun soumis une seule fois avec le même mot de passe erroné. Un seul des deux comptes existe et possède un vérificateur Argon2id. Après deux paires d'échauffement, huit paires sont mesurées ; chaque groupe passe quatre fois en premier, dans un ordre mélangé avec la graine 6238. La durée va de l'envoi à la réception du corps complet. Le provisionnement, la préparation du JSON et la lecture des traces SQL sont hors chronométrage.
+
+La sortie indique pour chaque tentative sa durée en millisecondes et sa classification. Une paire est écartée si elle contient un 429 ou un 401 sans trace PostgreSQL de vérification admise. V5 enregistre alors des traces différentes : seule la décision `CHECK` conserve l'empreinte du courriel dans `login_failure`. Les limites applicatives restent actives. En dessous de quatre paires exploitables, le banc signale un échantillon insuffisant.
+
+Le résumé donne les médianes, les 90ᵉ percentiles au rang supérieur, la médiane des différences appariées (actif moins inconnu) et la valeur p du test exact des signes bilatéral, hors égalités. Aucun seuil de latence ou de valeur p ne conditionne la réussite. Avec huit paires, le 90ᵉ percentile est le maximum observé. Une valeur p élevée ne démontre pas l'équivalence des temps.
+
 ## Limitation et audit
 
 PostgreSQL sérialise les contrôles concurrents d'une même adresse ou d'un même identifiant sur toutes les instances. V5 réserve provisoirement l'échec avant le calcul coûteux. Un succès annule cette réservation. Un refus la confirme avec un événement `PASSWORD_CHECK_DENIED` dans le journal existant. Celui-ci contient l'UUID de corrélation et omet courriel, adresse, mot de passe et vérificateur. Le rôle `tt_app` peut appeler la fonction de réservation et lire le candidat correspondant à une tentative admise. Les deux nouvelles tables sont réservées au propriétaire SQL.
@@ -83,3 +126,26 @@ La demande de préhachage vient de la consigne du professeur rapportée pour ce 
 Un SHA3-224 déterministe transmis tel quel devient un secret de connexion réutilisable. Celui qui obtient cette valeur pourrait la présenter au serveur, et comparer hors ligne des hypothèses à ce condensat rapide. TLS reste nécessaire. Un script compromis dans le navigateur peut lire la saisie avant le calcul. Un condensat seul empêche aussi le serveur de vérifier la longueur du mot de passe d'origine.
 
 Si le préhachage est confirmé, il faudra spécifier l'encodage, la normalisation et la représentation exacte des 28 octets, versionner le profil d'entrée, conserver le sel et Argon2id côté serveur et définir le renouvellement des vérificateurs existants. Accepter indifféremment mot de passe et condensat pour un même compte introduirait deux secrets de connexion possibles. Cette décision précède l'intégration avec le frontend.
+
+## Bloc C — Cycle de vie IAM
+
+V13 exige une V12 déjà appliquée et validée par Flyway. Appliquer les deux dans l’ordre normal. Les événements DATASET_PROTECTED et DATASET_PROTECTION_REFUSED dépendent également de V13.
+
+Le scope autonome iam:admin protège POST /api/iam/admin/{invite,grant,remove,suspend,revoke}. Un ADMINISTRATEUR actif présente une preuve TOTP de cinq minutes au plus. Il peut gérer uniquement GESTIONNAIRE, DESTINATAIRE et ENQUETEUR de sa propre organisation. Les nominations ou modifications de PROPRIETAIRE, AUDITEUR et ADMINISTRATEUR restent réservées au processus séparé. Les opérations sur soi-même et hors organisation sont refusées.
+
+POST /api/iam/access/activate et /api/iam/access/reset reçoivent token et password dans le corps JSON. Le format du mot de passe suit le profil Argon2id existant. Les invitations expirent après 24 heures, les liens de réinitialisation après 15 minutes. Leur consommation et l’audit partagent la transaction de changement du compte. La réinitialisation conserve le facteur TOTP, invalide les sessions et les interactions OAuth antérieures, et retire les anciens codes de secours. Après réinitialisation, les comptes soumis à MFA restent soumis à ce contrôle.
+
+POST /api/iam/access/request-reset reçoit email et répond 202 sans contenu pour une adresse connue ou inconnue. Le quota d’admission combine un plafond global et un plafond par adresse réseau du pair. La demande admise passe à un traitement asynchrone avec un quota par compte. IamDelivery constitue le contrat de transport. La livraison est exercée uniquement dans les tests isolés. Sans implémentation de production, le reset garde sa réponse uniforme et l’invitation retourne 503. Une invitation de même rôle pour un compte encore invité remplace le précédent jeton. Une erreur de transport laisse le compte en attente et permet cette reprise.
+
+POST /api/iam/recovery exige le scope autonome iam:recovery et un nouveau TOTP. Le compte ordinaire reçoit huit codes opaques valides 90 jours, affichés une seule fois dans une réponse no-store. Le renouvellement retire le lot précédent. La connexion OAuth avec un code de secours exige le mot de passe et le scope profile. La preuve signée porte amr pwd/recovery et permet le profil et la déconnexion. Un rôle privilégié exige un TOTP réel. Faire confirmer le processus de remplacement du facteur privilégié avant d’en automatiser la gestion.
+
+Les datasets sont protégés par PROPRIETAIRE actif. GET /api/datasets et GET /api/datasets/{uuid} exigent datasets:read. POST /api/datasets exige datasets:import. POST /api/datasets/{uuid}/protect exige datasets:protect. La PR 20 livre le POST multipart. Les autres ressources dépendent de Yosr. L’isolation et le 404 uniforme dans les services métier restent à qualifier lors de leur intégration.
+### Facteur MFA perdu et transport des liens
+
+La connexion par code de secours est une voie de secours limit?e : elle permet uniquement le profil et la d?connexion. Elle ne constitue pas une preuve TOTP r?cente, ne permet pas de renouveler les codes et ne r?tablit pas un facteur perdu. Les codes de secours sont r?serv?s aux comptes ordinaires. Un compte privil?gi? ne doit pas ?tre r?trograd? pour contourner cette r?gle.
+
+Aucun parcours automatis? de remplacement d'un facteur perdu n'est livr? dans ce bloc. En attendant un runbook humain approuv?, suspendre l'usage du compte concern? et escalader vers les responsables IAM pour v?rification d'identit? hors bande et traitement ? deux personnes, avec r?vocation des sessions et audit. Ne pas modifier directement les tables ou ?mettre un facteur par une API administrative. Le remplacement contr?l? d'un facteur privil?gi? reste ? concevoir et ? qualifier.
+
+IamDelivery est seulement un contrat. Le d?p?t ne contient pas de fournisseur de livraison de production; la lambda de IamDeliveryTest est une fixture isol?e. Sans fournisseur, une invitation r?pond 503 avant d'?tre cr??e. La demande de r?initialisation garde sa r?ponse uniforme 202; ResetDelivery peut ne rien faire si aucun fournisseur n'est r?solvable. Une erreur apr?s insertion du ticket est journalis?e sans d?tails sensibles, mais il n'y a ni accus? de livraison, ni reprise automatique, ni file persistante. Une nouvelle demande admise remplace le ticket de r?initialisation ant?rieur selon les limites SQL.
+
+La capacit? et le rejet de la file @Asynchronous ne sont pas qualifi?s sous WildFly. Le 202 confirme l'acceptation de la demande HTTP, pas la livraison. Avant production, ajouter un transport r?el, une observation sans donn?es sensibles, une politique de reprise born?e et une preuve de saturation/rejet. Ne pas augmenter la file sans quotas applicatifs et limites de d?bit.

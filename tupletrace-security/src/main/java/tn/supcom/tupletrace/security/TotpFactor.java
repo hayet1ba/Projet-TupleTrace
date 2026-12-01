@@ -18,7 +18,9 @@ import java.util.*;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
 public final class TotpFactor {
-    public record Proof(UUID factor, Instant time) {}
+    public record Proof(UUID factor, Instant time, boolean recovered) {
+        public Proof(UUID factor, Instant time) { this(factor,time,false); }
+    }
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -81,6 +83,11 @@ public final class TotpFactor {
 
     public static Proof verify(DataSource database, UUID user, UUID org, String input)
             throws SQLException, GeneralSecurityException, IOException {
+        return verify(database,user,org,input,UUID.randomUUID());
+    }
+
+    public static Proof verify(DataSource database, UUID user, UUID org, String input, UUID correlation)
+            throws SQLException, GeneralSecurityException, IOException {
         if (!input.matches("[0-9]{6}")) return null;
         UUID factor;
         byte[] sealed;
@@ -109,16 +116,34 @@ public final class TotpFactor {
             Arrays.fill(seed, (byte) 0);
         }
         if (matched < 0) return null;
-        try (var connection = database.getConnection();
-             var accept = connection.prepareStatement("SELECT tt.accept_totp(?,?,?,?)")) {
-            accept.setObject(1, user);
-            accept.setObject(2, org);
-            accept.setObject(3, factor);
-            accept.setLong(4, matched);
-            try (var result = accept.executeQuery()) {
-                result.next();
-                var time = result.getTimestamp(1);
-                return time == null ? null : new Proof(factor, time.toInstant());
+        try (var connection = database.getConnection()) {
+            if (!connection.getAutoCommit()) throw new SQLException("TOTP verification requires an independent connection");
+            connection.setAutoCommit(false);
+            try (var accept = connection.prepareStatement("SELECT tt.accept_totp(?,?,?,?)")) {
+                accept.setObject(1,user);
+                accept.setObject(2,org);
+                accept.setObject(3,factor);
+                accept.setLong(4,matched);
+                Proof proof;
+                try (var result = accept.executeQuery()) {
+                    result.next();
+                    var time = result.getTimestamp(1);
+                    proof = time == null ? null : new Proof(factor,time.toInstant());
+                }
+                if (proof != null) {
+                    try (var audit = connection.prepareStatement("SELECT tt.append_audit_event(?,?,'MFA_SUCCEEDED',?,?)")) {
+                        audit.setObject(1,org);
+                        audit.setObject(2,user);
+                        audit.setObject(3,correlation);
+                        audit.setObject(4,factor);
+                        audit.execute();
+                    }
+                }
+                connection.commit();
+                return proof;
+            } catch (SQLException | RuntimeException failure) {
+                connection.rollback();
+                throw failure;
             }
         }
     }

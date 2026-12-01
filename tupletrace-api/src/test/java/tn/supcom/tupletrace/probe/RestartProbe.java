@@ -23,6 +23,19 @@ public class RestartProbe {
     @Resource(lookup = "java:/jdbc/TupleTraceDS")
     private DataSource database;
 
+    private static void verifyArgon2Origin() throws ClassNotFoundException {
+        var hasher = Class.forName("tn.supcom.tupletrace.security.PasswordHasher", false,
+                PasswordAccounts.class.getClassLoader());
+        var generator = Class.forName("org.bouncycastle.crypto.generators.Argon2BytesGenerator", false,
+                hasher.getClassLoader());
+        var source = generator.getProtectionDomain().getCodeSource();
+        if (generator.getClassLoader() != hasher.getClassLoader() || source == null
+                || !source.getLocation().getPath().replaceAll("/+$", "")
+                        .endsWith("/WEB-INF/lib/bcprov-lts8on-2.73.13.jar")) {
+            throw new IllegalStateException("Expected the packaged Bouncy Castle LTS implementation");
+        }
+    }
+
     @PostConstruct
     public void test() {
         var tokens = new AccessTokens(database, Path.of(System.getenv("TT_KEY_DIR")),
@@ -31,6 +44,7 @@ public class RestartProbe {
         Path directory = Path.of(System.getenv("TT_PROBE_DIR"));
         Path previous = directory.resolve("access-token");
         try {
+            verifyArgon2Origin();
             if (Files.exists(previous)) {
                 var identity = tokens.verify(Files.readString(previous));
                 tokens.verify(tokens.issue(identity.subject()));

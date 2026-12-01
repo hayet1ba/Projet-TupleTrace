@@ -16,8 +16,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import tn.supcom.tupletrace.security.AccessTokens;
-import tn.supcom.tupletrace.security.PasswordAccounts;
-import tn.supcom.tupletrace.security.TotpFactor;
+import tn.supcom.tupletrace.security.VerifiedAccount;
 
 import javax.sql.DataSource;
 import java.io.*;
@@ -40,6 +39,8 @@ public class LoginResource {
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     public Response login(InputStream body, @Context HttpServletRequest request) throws IOException {
+        if (!legacyEnabled(System.getenv("TT_PROFILE"), request.getRemoteAddr(), request.getLocalAddr()))
+            return response(404).build();
         byte[] bytes = body.readNBytes(8193);
         char[] password = null;
         try {
@@ -47,26 +48,47 @@ public class LoginResource {
             Map<String, String> fields = credentials(bytes);
             if (fields == null) return response(400).build();
             password = fields.remove("password").toCharArray();
-            var check = new PasswordAccounts(database).verify(fields.get("email"), password,
-                    InetAddress.getByName(request.getRemoteAddr()), UUID.randomUUID());
-            if (check.status() == PasswordAccounts.Status.RATE_LIMITED) return response(429).build();
-            if (check.status() != PasswordAccounts.Status.VERIFIED) return response(401).build();
-            var membership = directory.active(check.userId());
-            if (membership == null) return response(401).build();
-            TotpFactor.Proof proof = null;
-            if (membership.privileged() || membership.factor() != null || fields.containsKey("otp")) {
-                if (!fields.containsKey("otp")) return response(202).entity(Map.of("next", "totp")).build();
-                proof = TotpFactor.verify(database, membership.user(), membership.organization(), fields.get("otp"));
-                if (proof == null) return response(401).build();
+            if (fields.getOrDefault("otp", "").length()==43) return response(403).build();
+            var started=java.time.Instant.now();
+            var account = VerifiedAccount.verify(database, directory::loginMembership, fields.get("email"), password,
+                    fields.get("otp"), InetAddress.getByName(request.getRemoteAddr()), RequestCorrelation.current(request));
+            if (account.proof()!=null && account.proof().recovered()) return response(403).build();
+            String token = tokens.issue(account.subject(), account.organization(), account.proof());
+            try (var db = database.getConnection()) {
+                db.setAutoCommit(false);
+                try {
+                    try(var q=db.prepareStatement("SELECT tt.iam_session_current(?,?)")) {
+                        q.setObject(1,account.subject());
+                        q.setTimestamp(2,java.sql.Timestamp.from(started));
+                        try(var r=q.executeQuery()) {
+                            if(!r.next() || !r.getBoolean(1)) { db.rollback(); return response(401).build(); }
+                        }
+                    }
+                    var id = RequestCorrelation.current(request);
+                    AuditTrail.write(db, account.organization(), account.subject(), AuditTrail.ProtocolEvent.AUTHENTICATION_SUCCEEDED,null,id);
+                    db.commit();
+                } catch (SQLException failure) { db.rollback(); throw failure; }
             }
-            String token = tokens.issue(membership.user(), membership.organization(), proof);
             return response(200).entity(Map.of("access_token", token, "token_type", "Bearer")).build();
+        } catch (VerifiedAccount.Refusal refusal) {
+            try (var db = database.getConnection()) {
+                var event = refusal.status() == 202 ? AuditTrail.ProtocolEvent.MFA_REQUIRED :
+                        refusal.factorRejected() ? AuditTrail.ProtocolEvent.MFA_REFUSED : AuditTrail.ProtocolEvent.AUTHENTICATION_REFUSED;
+                AuditTrail.write(db,null,null,event,null,RequestCorrelation.current(request));
+            } catch (SQLException unavailable) { return response(503).build(); }
+            if (refusal.status() == 202) return response(202).entity(Map.of("next", "totp")).build();
+            return response(refusal.status()).build();
         } catch (SQLException | IOException | GeneralSecurityException | IllegalStateException unavailable) {
             return response(503).build();
         } finally {
             Arrays.fill(bytes, (byte) 0);
             if (password != null) Arrays.fill(password, '\0');
         }
+    }
+
+    static boolean legacyEnabled(String profile, String peer, String local) throws IOException {
+        return "isolated-development".equals(profile) && InetAddress.getByName(peer).isLoopbackAddress()
+                && InetAddress.getByName(local).isLoopbackAddress();
     }
 
     private static Response.ResponseBuilder response(int status) {

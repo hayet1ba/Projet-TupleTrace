@@ -1,6 +1,7 @@
 package tn.supcom.tupletrace.security;
 
 import jakarta.json.Json;
+import tn.supcom.tupletrace.security.oauth.OAuthScopes;
 import jakarta.json.stream.JsonParser;
 
 import java.io.StringReader;
@@ -44,16 +45,22 @@ final class TokenProfile {
 
     String issue(UUID subject, UUID organization, Instant now, UUID kid, EdECPrivateKey key, TotpFactor.Proof proof)
             throws GeneralSecurityException {
+        return issue(subject, organization, now, kid, key, proof, null);
+    }
+
+    String issue(UUID subject, UUID organization, Instant now, UUID kid, EdECPrivateKey key, TotpFactor.Proof proof,
+                 String scope) throws GeneralSecurityException {
         var payload = Json.createObjectBuilder().add("iss", issuer).add("aud", audience)
                 .add("sub", subject.toString()).add("iat", now.toString()).add("nbf", now.toString())
                 .add("exp", now.plus(LIFETIME).toString()).add("jti", UUID.randomUUID().toString());
+        if (scope != null) payload.add("scope", scope);
         if (organization != null) payload.add("org", organization.toString());
         if (proof != null) {
             if (organization == null) throw invalid();
             // Use the earlier clock reading so clock skew can only shorten the step-up window.
             Instant strongAt = proof.time().isBefore(now) ? proof.time() : now;
             payload.add("factor_id", proof.factor().toString()).add("auth_time", strongAt.toString())
-                    .add("amr", Json.createArrayBuilder().add("pwd").add("otp"));
+                    .add("amr", Json.createArrayBuilder().add("pwd").add(proof.recovered() ? "recovery" : "otp"));
         }
         return V4Public.sign(key, payload.build().toString(), footer(kid));
     }
@@ -83,7 +90,7 @@ final class TokenProfile {
         } catch (GeneralSecurityException | RuntimeException failure) {
             throw invalid();
         }
-        var fields = strings(payload, CLAIMS, Set.of("org", "amr", "auth_time", "factor_id"));
+        var fields = strings(payload, CLAIMS, Set.of("org", "amr", "auth_time", "factor_id", "scope"));
         if (!issuer.equals(fields.get("iss")) || !audience.equals(fields.get("aud"))) throw invalid();
         try {
             Instant issued = Instant.parse(fields.get("iat"));
@@ -96,10 +103,12 @@ final class TokenProfile {
                 if (!fields.keySet().containsAll(Set.of("amr", "auth_time", "factor_id", "org"))) throw invalid();
                 Instant time = Instant.parse(fields.get("auth_time"));
                 if (time.isAfter(issued)) throw invalid();
-                proof = new TotpFactor.Proof(uuid(fields.get("factor_id")), time);
+                proof = new TotpFactor.Proof(uuid(fields.get("factor_id")), time, "recovery".equals(fields.get("amr")));
             }
+            String scope = fields.get("scope");
+            if (scope != null && (!fields.containsKey("org") || !OAuthScopes.canonical(scope))) throw invalid();
             return new AccessTokens.Identity(uuid(fields.get("sub")), uuid(fields.get("jti")), end,
-                    fields.containsKey("org") ? uuid(fields.get("org")) : null, proof);
+                    fields.containsKey("org") ? uuid(fields.get("org")) : null, proof, scope);
         } catch (DateTimeException failure) {
             throw invalid();
         }
@@ -116,9 +125,10 @@ final class TokenProfile {
                 if ("amr".equals(name)) {
                     if (parser.next() != JsonParser.Event.START_ARRAY
                             || parser.next() != JsonParser.Event.VALUE_STRING || !"pwd".equals(parser.getString())
-                            || parser.next() != JsonParser.Event.VALUE_STRING || !"otp".equals(parser.getString())
-                            || parser.next() != JsonParser.Event.END_ARRAY) throw invalid();
-                    values.put(name, "otp");
+                            || parser.next() != JsonParser.Event.VALUE_STRING) throw invalid();
+                    String method = parser.getString();
+                    if (!Set.of("otp","recovery").contains(method) || parser.next() != JsonParser.Event.END_ARRAY) throw invalid();
+                    values.put(name, method);
                 } else {
                     if (parser.next() != JsonParser.Event.VALUE_STRING) throw invalid();
                     values.put(name, parser.getString());

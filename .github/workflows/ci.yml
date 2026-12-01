@@ -29,6 +29,7 @@ jobs:
           WILDFLY_VERSION: 42.0.0.Final
           TT_TOKEN_ISSUER: tupletrace-ci
           TT_TOKEN_AUDIENCE: tupletrace-api
+          TT_OAUTH_CALLBACKS: https://client.example.invalid/oauth/callback
         run: |
           set -euo pipefail
           POSTGRES_PASSWORD=$(openssl rand -hex 32)
@@ -71,7 +72,7 @@ jobs:
           export TT_PROBE_DIR="$RUNNER_TEMP/token-probe"
           install -d -m 700 "$TT_PROBE_DIR"
           cp db/target/wildfly-driver/postgresql.jar "$deployments/"
-          "$server/bin/standalone.sh" -b 127.0.0.1 > "$RUNNER_TEMP/wildfly.log" 2>&1 &
+          TT_PROFILE=production "$server/bin/standalone.sh" -b 127.0.0.1 > "$RUNNER_TEMP/wildfly.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           for attempt in {1..120}; do
@@ -86,6 +87,11 @@ jobs:
           "$server/bin/jboss-cli.sh" --connect --file=ops/wildfly/authentication.cli
           "$server/bin/jboss-cli.sh" --connect --command="deploy tupletrace-api/target/tupletrace.war"
           with_test_accounts ci/check-wildfly.py
+          classpath="db/target/test-classes:$(cat db/target/account-api-classpath)"
+          mkdir "$RUNNER_TEMP/checkpoint-classes"
+          javac -cp tupletrace-api/target/classes -d "$RUNNER_TEMP/checkpoint-classes" ops/audit/AuditCheckpoint*.java
+          TT_MIGRATION_PASSWORD="$TT_MIGRATION_PASSWORD" java -cp "$RUNNER_TEMP/checkpoint-classes:tupletrace-api/target/classes:$classpath" AuditCheckpointChecks
+          TT_MIGRATION_PASSWORD="$TT_MIGRATION_PASSWORD" python3 ci/init-test-accounts.py --oauth-owner "$classpath" "$server/standalone/configuration/application.keystore"
           printf 'Dependencies: deployment.tupletrace.war\n' > "$RUNNER_TEMP/probe.mf"
           jar --create --file "$RUNNER_TEMP/probe.jar" --manifest "$RUNNER_TEMP/probe.mf" \
             -C tupletrace-api/target/test-classes tn/supcom/tupletrace/probe
@@ -93,7 +99,7 @@ jobs:
           test -s "$TT_PROBE_DIR/access-token"
           "$server/bin/jboss-cli.sh" --connect --command=:shutdown
           wait "$pid"
-          "$server/bin/standalone.sh" -b 127.0.0.1 > "$RUNNER_TEMP/wildfly-restart.log" 2>&1 &
+          TT_PROFILE=isolated-development "$server/bin/standalone.sh" -b 127.0.0.1 > "$RUNNER_TEMP/wildfly-restart.log" 2>&1 &
           pid=$!
           for attempt in {1..120}; do
             kill -0 "$pid"
@@ -105,6 +111,22 @@ jobs:
           classpath="db/target/test-classes:$(cat db/target/account-api-classpath)"
           TT_MIGRATION_PASSWORD="$TT_MIGRATION_PASSWORD" java -cp "$classpath" \
             tn.supcom.tupletrace.db.AccountApiChecks "$server/standalone/configuration/application.keystore"
+
+  flyway-upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Qualifier la reprise Flyway 11.20.3 par 13.13.0
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash ci/check-flyway-upgrade.sh
 
   secrets:
     runs-on: ubuntu-latest
