@@ -202,7 +202,7 @@ public final class OAuthHttpsChecks {
         byte[] readSeed=read.enrollOwner(UUID.randomUUID());
         String readBearer=read.tokenFor("datasets:read",TotpFactor.code(readSeed,Instant.now().getEpochSecond()/30))
                 .getString("access_token");
-        assertDatasetStatus("GET","/datasets",readBearer,405); // Resource exists for POST only; GET is not implemented.
+        assertDatasetStatus("GET","/datasets",readBearer,200); // GET list is implemented: an owner without datasets gets an empty list.
         assertDatasetStatus("GET","/datasets/"+UUID.randomUUID(),readBearer,404);
         assertDatasetStatus("GET","/datasets/not-a-uuid",readBearer,403);
         assertDatasetStatus("POST","/datasets",readBearer,403);

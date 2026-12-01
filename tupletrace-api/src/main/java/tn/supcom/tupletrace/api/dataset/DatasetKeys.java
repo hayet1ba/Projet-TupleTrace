@@ -28,7 +28,6 @@ import java.util.regex.Pattern;
 public final class DatasetKeys {
     public static final String FILE_NAME = "datasets.p12";
     static final String ALIAS_PREFIX = "tt-datasets-v";
-    private static final Pattern ALIAS = Pattern.compile("tt-datasets-v([1-9][0-9]{0,8})");
 
     /** Une clé maîtresse et son numéro de version. */
     public record VersionedKey(int version, SecretKey key) {
@@ -40,13 +39,24 @@ public final class DatasetKeys {
 
     private final Path directory;
     private final Supplier<char[]> password;
+    private final String fileName;
+    private final String aliasPrefix;
+    private final Pattern alias;
 
     public DatasetKeys(Path directory, Supplier<char[]> password) {
+        this(directory, password, FILE_NAME, ALIAS_PREFIX);
+    }
+
+    /** Même lecteur pour un autre magasin du même modèle (ex. marking.p12, alias tt-marking-v&lt;n&gt;). */
+    DatasetKeys(Path directory, Supplier<char[]> password, String fileName, String aliasPrefix) {
         if (!Objects.requireNonNull(directory).isAbsolute()) {
             throw new IllegalArgumentException("TT_KEY_DIR doit être un chemin absolu");
         }
         this.directory = directory;
         this.password = Objects.requireNonNull(password);
+        this.fileName = Objects.requireNonNull(fileName);
+        this.aliasPrefix = Objects.requireNonNull(aliasPrefix);
+        this.alias = Pattern.compile(Pattern.quote(aliasPrefix) + "([1-9][0-9]{0,8})");
     }
 
     /** La clé de chiffrement courante : la plus grande version présente. */
@@ -54,15 +64,15 @@ public final class DatasetKeys {
         return withStore((store, secret) -> {
             int best = 0;
             for (var alias : Collections.list(store.aliases())) {
-                var matcher = ALIAS.matcher(alias);
+                var matcher = this.alias.matcher(alias);
                 if (matcher.matches()) {
                     best = Math.max(best, Integer.parseInt(matcher.group(1)));
                 }
             }
             if (best == 0) {
-                throw new GeneralSecurityException("Aucune clé tt-datasets-v<n> dans " + FILE_NAME);
+                throw new GeneralSecurityException("Aucune clé " + aliasPrefix + "<n> dans " + fileName);
             }
-            return new VersionedKey(best, read(store, best, secret));
+            return new VersionedKey(best, read(store, aliasPrefix, best, secret));
         });
     }
 
@@ -71,11 +81,12 @@ public final class DatasetKeys {
         if (version < 1) {
             throw new GeneralSecurityException("Version de clé invalide");
         }
-        return withStore((store, secret) -> read(store, version, secret));
+        return withStore((store, secret) -> read(store, aliasPrefix, version, secret));
     }
 
-    private static SecretKey read(KeyStore store, int version, char[] secret) throws GeneralSecurityException {
-        var key = store.getKey(ALIAS_PREFIX + version, secret);
+    private static SecretKey read(KeyStore store, String aliasPrefix, int version, char[] secret)
+            throws GeneralSecurityException {
+        var key = store.getKey(aliasPrefix + version, secret);
         if (key instanceof SecretKey aes && "AES".equalsIgnoreCase(aes.getAlgorithm())) {
             byte[] encoded = aes.getEncoded();
             try {
@@ -88,7 +99,7 @@ public final class DatasetKeys {
                 }
             }
         }
-        throw new GeneralSecurityException("La clé " + ALIAS_PREFIX + version + " n'est pas une clé AES-256");
+        throw new GeneralSecurityException("La clé " + aliasPrefix + version + " n'est pas une clé AES-256");
     }
 
     @FunctionalInterface
@@ -103,7 +114,7 @@ public final class DatasetKeys {
         }
         try {
             var store = KeyStore.getInstance("PKCS12");
-            try (var stream = Files.newInputStream(directory.resolve(FILE_NAME))) {
+            try (var stream = Files.newInputStream(directory.resolve(fileName))) {
                 store.load(stream, secret);
             }
             return work.run(store, secret);

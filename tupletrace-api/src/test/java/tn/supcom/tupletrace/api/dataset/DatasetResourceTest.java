@@ -31,19 +31,74 @@ import static org.junit.jupiter.api.Assertions.*;
 class DatasetResourceTest {
 
     @Test
-    void onlyAnOwnerCanCallTheSinglePostRoute() throws Exception {
+    void onlyAnOwnerCanCallTheFourRoutes() throws Exception {
         var type = DatasetResource.class;
         assertEquals("/datasets", type.getAnnotation(Path.class).value());
         assertNotNull(type.getAnnotation(DenyAll.class), "refus par défaut");
         var routes = Arrays.stream(type.getDeclaredMethods())
-                .filter(m -> m.isAnnotationPresent(POST.class) || m.isAnnotationPresent(GET.class)).toList();
-        assertEquals(1, routes.size(), "GET /api/datasets n'est pas ouvert dans ce lot");
-        var method = type.getMethod("importDataset", jakarta.servlet.http.HttpServletRequest.class,
-                String.class, InputStream.class);
-        assertTrue(method.isAnnotationPresent(POST.class));
-        assertArrayEquals(new String[] {"PROPRIETAIRE"}, method.getAnnotation(RolesAllowed.class).value());
-        assertFalse(method.isAnnotationPresent(PermitAll.class));
-        assertFalse(method.isAnnotationPresent(Path.class), "pas de sous-route : l'organisation ne vient pas de l'URL");
+                .filter(m -> m.isAnnotationPresent(POST.class) || m.isAnnotationPresent(GET.class)
+                        || m.isAnnotationPresent(jakarta.ws.rs.PUT.class) || m.isAnnotationPresent(jakarta.ws.rs.DELETE.class))
+                .toList();
+        assertEquals(4, routes.size(), "import, liste, détail, protection ; aucun téléchargement");
+        for (var route : routes) {
+            assertArrayEquals(new String[] {"PROPRIETAIRE"}, route.getAnnotation(RolesAllowed.class).value(), route.getName());
+            assertFalse(route.isAnnotationPresent(PermitAll.class), route.getName());
+        }
+        var request = jakarta.servlet.http.HttpServletRequest.class;
+        var importRoute = type.getMethod("importDataset", request, String.class, InputStream.class);
+        assertTrue(importRoute.isAnnotationPresent(POST.class));
+        assertFalse(importRoute.isAnnotationPresent(Path.class), "l'organisation ne vient jamais de l'URL");
+        assertTrue(type.getMethod("list", request).isAnnotationPresent(GET.class));
+        var item = type.getMethod("item", request, String.class);
+        assertEquals("{id}", item.getAnnotation(Path.class).value());
+        assertTrue(item.isAnnotationPresent(GET.class));
+        var protect = type.getMethod("protect", request, String.class, String.class, InputStream.class);
+        assertEquals("{id}/protect", protect.getAnnotation(Path.class).value());
+        assertTrue(protect.isAnnotationPresent(POST.class));
+        assertNull(protect.getAnnotation(jakarta.ws.rs.Consumes.class),
+                "corps facultatif : un POST vide sans Content-Type doit atteindre le service (404, pas 415)");
+    }
+
+    @Test
+    void eachRouteRequiresItsOwnScope() {
+        UUID id = UUID.randomUUID();
+        var expires = Instant.now().plusSeconds(60);
+        for (var scope : new String[] {"datasets:import", "datasets:read", "datasets:protect"}) {
+            var who = new AccessTokens.Identity(id, id, expires, id, null, scope);
+            assertEquals(scope.equals("datasets:import"), DatasetResource.mayImport(who));
+            assertEquals(scope.equals("datasets:read"), DatasetResource.mayUse(who, DatasetResource.READ_SCOPE));
+            assertEquals(scope.equals("datasets:protect"), DatasetResource.mayUse(who, DatasetResource.PROTECT_SCOPE));
+        }
+        assertFalse(DatasetResource.mayUse(new AccessTokens.Identity(id, id, expires, null, null, "datasets:read"),
+                DatasetResource.READ_SCOPE));
+        assertFalse(DatasetResource.mayUse(null, DatasetResource.PROTECT_SCOPE));
+    }
+
+    @Test
+    void onlyCanonicalUuidsReachTheDatabase() {
+        UUID id = UUID.randomUUID();
+        assertEquals(id, DatasetResource.datasetId(id.toString()).orElseThrow());
+        assertEquals(id, DatasetResource.datasetId(id.toString().toUpperCase()).orElseThrow());
+        for (var invalid : new String[] {null, "", "123", "1-1-1-1-1", id + "x", " " + id, "../" + id}) {
+            assertTrue(DatasetResource.datasetId(invalid).isEmpty(), invalid);
+        }
+    }
+
+    @Test
+    void readResponsesExposeNoInternalField() {
+        var dataset = new Dataset(UUID.randomUUID(), UUID.randomUUID(), "mesures.csv", DatasetStatus.PROTECTED,
+                UUID.randomUUID(), Instant.EPOCH);
+        var quality = java.util.Map.<String, Object>of("tuples", 3, "minBefore", 1);
+        var body = DatasetQueries.itemJson(new DatasetSummary(dataset, 2, 3), DatasetQueries.protectionJson(5, quality));
+        assertEquals(List.of("id", "name", "version", "rows", "status", "protection"), List.copyOf(body.keySet()));
+        String text = JsonText.write(body);
+        for (var internal : new String[] {"storage", "ttseg", "sha", "key", "organization", dataset.organizationId().toString(),
+                dataset.createdBy().toString(), "minBefore", "maxBefore", "minAfter", "maxAfter"}) {
+            assertFalse(text.contains(internal), internal);
+        }
+        assertTrue(text.contains("\"protection\":{\"gamma\":5,\"quality\":{\"tuples\":3}}"), text);
+        var notProtected = JsonText.write(DatasetQueries.itemJson(new DatasetSummary(dataset, 1, 3), null));
+        assertTrue(notProtected.endsWith("\"protection\":null}"), notProtected);
     }
 
     @Test

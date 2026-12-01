@@ -87,6 +87,8 @@ Le corps ne contient **jamais** de détail : ni ligne, ni colonne, ni valeur. Po
 | `429` | Un import est déjà en cours pour l'organisation. Réessayer après `Retry-After` secondes. |
 | `503` | Service indisponible : clé, stockage, base, audit, ou capacité du serveur. Réessayer après `Retry-After` secondes. |
 
-## Hors de ce lot
+Le limiteur des `429` et `503` (capacité) est **partagé avec la protection** : une protection en cours pour l'organisation bloque aussi un import, et inversement.
 
-`GET /api/datasets` et `GET /api/datasets/{id}` restent fermés (`403`). Il manque le scope `datasets:read` et la contrainte `web.xml` correspondante, qui sont à ouvrir par l'IAM.
+## Lecture et protection
+
+`GET /api/datasets`, `GET /api/datasets/{id}` (scope `datasets:read`) et `POST /api/datasets/{id}/protect` (scope `datasets:protect`) sont décrits dans [contrat-protection-datasets.md](contrat-protection-datasets.md).
