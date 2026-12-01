@@ -88,8 +88,10 @@ jobs:
           "$server/bin/jboss-cli.sh" --connect --command="deploy tupletrace-api/target/tupletrace.war"
           with_test_accounts ci/check-wildfly.py
           classpath="db/target/test-classes:$(cat db/target/account-api-classpath)"
-          TT_MIGRATION_PASSWORD="$TT_MIGRATION_PASSWORD" java -cp "$classpath" \
-            tn.supcom.tupletrace.db.OAuthHttpsChecks "$server/standalone/configuration/application.keystore"
+          mkdir "$RUNNER_TEMP/checkpoint-classes"
+          javac -cp tupletrace-api/target/classes -d "$RUNNER_TEMP/checkpoint-classes" ops/audit/AuditCheckpoint*.java
+          TT_MIGRATION_PASSWORD="$TT_MIGRATION_PASSWORD" java -cp "$RUNNER_TEMP/checkpoint-classes:tupletrace-api/target/classes:$classpath" AuditCheckpointChecks
+          TT_MIGRATION_PASSWORD="$TT_MIGRATION_PASSWORD" python3 ci/init-test-accounts.py --oauth-owner "$classpath" "$server/standalone/configuration/application.keystore"
           printf 'Dependencies: deployment.tupletrace.war\n' > "$RUNNER_TEMP/probe.mf"
           jar --create --file "$RUNNER_TEMP/probe.jar" --manifest "$RUNNER_TEMP/probe.mf" \
             -C tupletrace-api/target/test-classes tn/supcom/tupletrace/probe

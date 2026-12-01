@@ -44,6 +44,8 @@ public final class OAuthPersistenceChecks {
             assertThrows(SQLException.class, () -> store.begin(db, authorization()));
             db.setAutoCommit(false);
             privileges(db);
+            quotaAndPurge(db);
+            concurrentQuota();
             stateBoundaries(db);
             transitions(db);
             exchangeAndRollback(db);
@@ -54,8 +56,60 @@ public final class OAuthPersistenceChecks {
             // Remove only this fixture's committed rows, including anonymous interactions.
             sql(admin, "DELETE FROM tt.oauth_interaction WHERE state=?", user.toString());
             sql(admin, "DELETE FROM tt.app_user WHERE id=?", user);
-            sql(admin, "DELETE FROM tt.organization WHERE id=?", org);
+            // Historical privilege-grant audit retains the synthetic organization in this disposable DB.
         }
+    }
+
+    private void concurrentQuota() throws Exception {
+        String client = "concurrent-" + UUID.randomUUID();
+        String begin = "SELECT tt.oauth_begin(?,?,?,?,?,?,?)";
+        sql(admin,"INSERT INTO tt.interaction_budget VALUES(?,clock_timestamp(),119)","client:"+client);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var ready = new java.util.concurrent.CyclicBarrier(2);
+            java.util.concurrent.Callable<String> task = () -> {
+                try (var c = runtime.open()) {
+                    c.setAutoCommit(false);
+                    sql(c,"SET LOCAL statement_timeout='8s'");
+                    ready.await(5,TimeUnit.SECONDS);
+                    try {
+                        sql(c,begin,UUID.randomUUID(),new byte[32],client,URI,Pkce.challenge(VERIFIER),user.toString(),null);
+                        c.commit();
+                        return "accepted";
+                    } catch (SQLException failure) { c.rollback(); return failure.getSQLState(); }
+                }
+            };
+            var left = pool.submit(task);
+            var right = pool.submit(task);
+            assertEquals(Set.of("accepted","TT429"),Set.of(left.get(12,TimeUnit.SECONDS),right.get(12,TimeUnit.SECONDS)));
+        } finally { sql(admin,"DELETE FROM tt.interaction_budget WHERE client_id=?","client:"+client); }
+    }
+
+    private void quotaAndPurge(Connection db) throws SQLException {
+        // The disposable fixture owns this transaction; every mutation below is rolled back.
+        String client = "quota-" + UUID.randomUUID();
+        UUID id = UUID.randomUUID();
+        try {
+            admin.setAutoCommit(false);
+            sql(admin,"INSERT INTO tt.interaction_budget VALUES(?,clock_timestamp(),119)","client:"+client);
+            String begin = "SELECT tt.oauth_begin(?,?,?,?,?,?,?)";
+            sql(admin,begin,id,new byte[32],client,URI,Pkce.challenge(VERIFIER),"test",null);
+            sql(admin,"SAVEPOINT quota");
+            assertEquals("TT429",assertThrows(SQLException.class,()->sql(admin,begin,UUID.randomUUID(),
+                    new byte[32],client,URI,Pkce.challenge(VERIFIER),"test",null)).getSQLState());
+            sql(admin,"ROLLBACK TO quota");
+            sql(admin,"UPDATE tt.oauth_interaction SET created_at=created_at-interval '2 days',"
+                    +"expires_at=expires_at-interval '2 days' WHERE id=?",id);
+            sql(admin,"INSERT INTO tt.oauth_code(interaction_id,code_hash,issued_at,expires_at,consumed_at,token_id,token_expiry) "
+                    +"SELECT ?,sha256(uuid_send(gen_random_uuid())),t,t+interval '60s',t,gen_random_uuid(),clock_timestamp() "
+                    +"FROM (SELECT clock_timestamp()-interval '2 days' t) s",id);
+            sql(admin,"SELECT tt.purge_interactions()");
+            assertEquals("1",scalar(admin,"SELECT count(*) FROM tt.oauth_code WHERE interaction_id=?",id));
+            sql(admin,"UPDATE tt.oauth_code SET token_expiry=consumed_at+interval '15 minutes' WHERE interaction_id=?",id);
+            sql(admin,"SELECT tt.purge_interactions()");
+            assertEquals("0",scalar(admin,"SELECT count(*) FROM tt.oauth_interaction WHERE id=?",id));
+        } finally { admin.rollback(); admin.setAutoCommit(true); }
+        assertEquals("false",scalar(db,"SELECT has_function_privilege(current_user,'tt.purge_interactions()','EXECUTE')::text"));
+        db.rollback();
     }
 
     private Map<String,List<String>> authorization() {
@@ -117,7 +171,7 @@ public final class OAuthPersistenceChecks {
                 assertFalse(rows.getBoolean(8),name);
             }
             assertEquals(Set.of("oauth_begin","oauth_view","oauth_member","oauth_authenticate","oauth_deny",
-                    "oauth_issue","oauth_exchange","oauth_attach","oauth_revoke_replay"),seen);
+                    "oauth_issue","oauth_exchange","oauth_attach","oauth_revoke_replay","oauth_audit_interaction"),seen);
         }
     }
 
@@ -246,11 +300,15 @@ public final class OAuthPersistenceChecks {
         sql(admin, "INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'AUDITEUR')",
                 org, user);
         try {
+            assertTrue(Integer.parseInt(scalar(db,"SELECT count(*) FROM tt.audit_page(?,?,0,100)",user,org)) > 0);
+            assertEquals("0",scalar(db,"SELECT count(*) FROM tt.audit_page(?,?,0,100)",user,UUID.randomUUID()));
             var privileged = store.begin(db, authorization());
             assertThrows(OAuthError.Failure.class, () -> authenticate(db, privileged, password, org, null));
             db.rollback();
         } finally {
             sql(admin, "DELETE FROM tt.role_assignment WHERE user_id=?", user);
+            assertEquals("0",scalar(db,"SELECT count(*) FROM tt.audit_page(?,?,0,100)",user,org));
+            db.rollback();
         }
     }
 

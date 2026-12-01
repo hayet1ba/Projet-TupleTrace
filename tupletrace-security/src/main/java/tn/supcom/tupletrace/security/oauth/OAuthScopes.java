@@ -12,7 +12,7 @@ public final class OAuthScopes {
     }
 
     public static boolean canonical(String value) {
-        return "".equals(value) || "profile".equals(value) || "mfa:revoke".equals(value)
+        return "datasets:read".equals(value) || "datasets:import".equals(value) || "audit:read".equals(value) || "".equals(value) || "profile".equals(value) || "mfa:revoke".equals(value)
                 || "mfa:revoke profile".equals(value);
     }
 

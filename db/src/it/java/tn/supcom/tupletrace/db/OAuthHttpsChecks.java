@@ -15,7 +15,6 @@ import java.net.URLEncoder;
 import java.net.http.*;
 import java.nio.file.Path;
 import java.security.KeyStore;
-import java.security.SecureRandom;
 import java.sql.*;
 import java.time.*;
 import java.util.*;
@@ -35,7 +34,7 @@ public final class OAuthHttpsChecks {
     private final String verifier = OAuthSecret.generate().value();
     private final UUID user = UUID.randomUUID();
     private final String email = user + "@example.invalid";
-    private final String password = UUID.randomUUID().toString();
+    private final String password = Objects.requireNonNull(System.getenv("TT_OWNER_PASSWORD"));
     private String cookie;
 
     private OAuthHttpsChecks(Connection db, HttpClient http) { this.db = db; this.http = http; }
@@ -52,6 +51,7 @@ public final class OAuthHttpsChecks {
              var rows = q.executeQuery("SELECT current_database(),current_user")) {
             assertTrue(rows.next() && "tupletrace_test".equals(rows.getString(1)) && "tt_migrator".equals(rows.getString(2)));
             new OAuthHttpsChecks(db, http).verify();
+            new OAuthHttpsChecks(db, http).datasetBoundary();
         }
     }
 
@@ -86,8 +86,8 @@ public final class OAuthHttpsChecks {
         return matcher.group(1);
     }
 
-    private String start() throws Exception {
-        var params = Map.of("client_id","tupletrace-pwa","redirect_uri",CALLBACK,"state",state,"scope","profile",
+    private String start(String scope) throws Exception {
+        var params = Map.of("client_id","tupletrace-pwa","redirect_uri",CALLBACK,"state",state,"scope",scope,
                 "response_type","code","code_challenge_method","S256","code_challenge",Pkce.challenge(verifier));
         var response = send("/oauth/authorize?" + form(params), null, null, 303);
         assertEquals("/api/oauth/interaction", location(response));
@@ -134,15 +134,64 @@ public final class OAuthHttpsChecks {
         }
     }
 
-    private void verify() throws Exception {
-        malformedRequests();
-        var org = UUID.randomUUID();
+    private byte[] enrollOwner(UUID org) throws Exception {
         sql("INSERT INTO tt.organization(id,name,status) VALUES (?,'OAuth HTTPS','ACTIVE')",org);
         sql("INSERT INTO tt.app_user(id,email,organization_id,status) VALUES (?,?,?,'ACTIVE')",user,email,org);
         PasswordAccounts.enroll(db,user,password.toCharArray());
-        var seed = new byte[20];
-        new SecureRandom().nextBytes(seed);
+        sql("INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'PROPRIETAIRE')",org,user);
+        var seed = Base64.getDecoder().decode(System.getenv("TT_OWNER_SEED"));
         TotpFactor.enroll(db,user,seed);
+        return seed;
+    }
+
+    private String factorState() throws SQLException {
+        try (var q=db.prepareStatement("SELECT last_step FROM tt.totp_factor WHERE user_id=?")) {
+            q.setObject(1,user);
+            try (var r=q.executeQuery()) { assertTrue(r.next()); return r.getString(1); }
+        }
+    }
+
+    private void datasetBoundary() throws Exception {
+        var seed = enrollOwner(UUID.randomUUID());
+        String csrf = start("datasets:import");
+        var login = Map.of("csrf",csrf,"action","login","email",email,"password",password,
+                "otp",TotpFactor.code(seed,Instant.now().getEpochSecond()/30));
+        // Fail the mandatory audit after accept_totp has tentatively advanced the factor.
+        String before = factorState();
+        sql("CREATE FUNCTION tt.ci_fail_mfa_audit() RETURNS trigger LANGUAGE plpgsql AS $$ "
+                + "BEGIN RAISE EXCEPTION 'fixture'; END $$");
+        try {
+            sql("CREATE TRIGGER ci_fail_mfa BEFORE INSERT ON tt.audit_event FOR EACH ROW "
+                    + "WHEN (NEW.event_type='MFA_SUCCEEDED') EXECUTE FUNCTION tt.ci_fail_mfa_audit()");
+            try {
+                send("/oauth/interaction",login,null,503);
+                assertEquals(before,factorState());
+            } finally { sql("DROP TRIGGER ci_fail_mfa ON tt.audit_event"); }
+        } finally { sql("DROP FUNCTION tt.ci_fail_mfa_audit()"); }
+        var accepted = send("/oauth/interaction",login,null,303);
+        assertAudit(accepted,"MFA_SUCCEEDED",user);
+        String consent = csrf(send("/oauth/interaction",null,null,200));
+        String redirect = location(send("/oauth/interaction",Map.of("csrf",consent,"action","allow"),null,303));
+        String code = redirect.substring((CALLBACK+"?code=").length(),redirect.indexOf("&state="));
+        var token = json(send("/oauth/token",Map.of("grant_type","authorization_code","client_id","tupletrace-pwa",
+                "redirect_uri",CALLBACK,"code",code,"code_verifier",verifier),null,200));
+        assertEquals("datasets:import",token.getString("scope"));
+        String bearer = token.getString("access_token");
+        send("/datasets",Map.of(),bearer,404); // Protected route, no deployed import handler.
+        for (var route : List.of("GET /datasets","PUT /datasets","POST /datasets/import","GET /datasets/123")) {
+            var parts = route.split(" ");
+            var request = HttpRequest.newBuilder(URI.create(BASE+parts[1])).timeout(Duration.ofSeconds(15))
+                    .header("Authorization","Bearer "+bearer).method(parts[0],HttpRequest.BodyPublishers.noBody()).build();
+            assertEquals(403,http.send(request,HttpResponse.BodyHandlers.discarding()).statusCode(),route);
+        }
+        sql("DELETE FROM tt.role_assignment WHERE user_id=? AND role_name='PROPRIETAIRE'",user);
+        send("/datasets",Map.of(),bearer,403);
+    }
+
+    private void verify() throws Exception {
+        malformedRequests();
+        var org = UUID.randomUUID();
+        var seed = enrollOwner(org);
         var preflight = HttpRequest.newBuilder(URI.create(BASE + "/auth/me"))
                 .header("Origin","https://client.example.invalid")
                 .header("Access-Control-Request-Method","GET").header("Access-Control-Request-Headers","authorization")
@@ -157,7 +206,7 @@ public final class OAuthHttpsChecks {
                                 Instant.now().getEpochSecond()/30)).build().toString())).build();
         var blocked = http.send(legacy, HttpResponse.BodyHandlers.ofString());
         assertEquals(404, blocked.statusCode());
-        assertTrue(blocked.body().isBlank());
+        AccountApiChecks.problem(blocked.body(), 404, blocked.headers());
 
         var untrusted = send("/oauth/authorize?client_id=tupletrace-pwa&redirect_uri=https%3A%2F%2Funknown.invalid",
                 null,null,400);
@@ -165,11 +214,12 @@ public final class OAuthHttpsChecks {
         assertEquals("invalid_request",json(untrusted).getString("error"));
         assertEquals("unsupported_grant_type",json(send("/oauth/token",Map.of("grant_type","password"),null,400))
                 .getString("error"));
-        String csrf = start();
+        String csrf = start("profile");
         var denied = send("/oauth/interaction",Map.of("csrf",csrf,"action","deny"),null,303);
+        assertAudit(denied,"OAUTH_AUTHORIZATION_DENIED",null);
         assertTrue(location(denied).equals(CALLBACK+"?error=access_denied&state="+state));
 
-        csrf = start();
+        csrf = start("profile");
         var saved = cookie;
         cookie = null;
         send("/oauth/interaction",Map.of("csrf",csrf,"action","allow"),null,400);
@@ -177,7 +227,7 @@ public final class OAuthHttpsChecks {
         send("/oauth/interaction",Map.of("csrf","incorrect","action","deny"),null,403);
         Map<String,String> login = new HashMap<>(Map.of("csrf",csrf,"action","login","email",email,
                 "password",UUID.randomUUID().toString()));
-        send("/oauth/interaction",login,null,401);
+        assertAudit(send("/oauth/interaction",login,null,401),"AUTHENTICATION_REFUSED",null);
         login.put("password",password);
         send("/oauth/interaction",login,null,202);
         long counter = Instant.now().getEpochSecond()/30;
@@ -186,12 +236,16 @@ public final class OAuthHttpsChecks {
         String wrong = "000000";
         while (plausible.contains(wrong)) wrong = String.format(Locale.ROOT,"%06d",Integer.parseInt(wrong)+1);
         login.put("otp",wrong);
-        send("/oauth/interaction",login,null,401);
+        assertAudit(send("/oauth/interaction",login,null,401),"MFA_REFUSED",null);
         login.put("otp",TotpFactor.code(seed,Instant.now().getEpochSecond()/30));
-        send("/oauth/interaction",login,null,303);
+        var authenticated = send("/oauth/interaction",login,null,303);
+        assertAudit(authenticated,"MFA_SUCCEEDED",user);
+        assertAudit(authenticated,"AUTHENTICATION_SUCCEEDED",user);
         send("/oauth/interaction",Map.of("csrf",csrf,"action","allow"),null,403);
         var consent = csrf(send("/oauth/interaction",null,null,200));
-        var callback = location(send("/oauth/interaction",Map.of("csrf",consent,"action","allow"),null,303));
+        var approved = send("/oauth/interaction",Map.of("csrf",consent,"action","allow"),null,303);
+        assertAudit(approved,"OAUTH_AUTHORIZATION_GRANTED",user);
+        var callback = location(approved);
         assertTrue(callback.startsWith(CALLBACK+"?code=") && callback.endsWith("&state="+state));
         send("/oauth/interaction",Map.of("csrf",consent,"action","allow"),null,400);
         String code = callback.substring(callback.indexOf("?code=")+6,callback.indexOf("&state="));
@@ -210,6 +264,7 @@ public final class OAuthHttpsChecks {
         String bearer = token.getString("access_token");
         assertTrue(bearer.startsWith("v4.public."));
         assertEquals(user.toString(),json(send("/auth/me",null,bearer,200)).getString("id"));
+        send("/datasets",Map.of(),bearer,403);
         send("/organizations/"+org,null,bearer,403);
         send("/auth/factor/revoke",Map.of(),bearer,403);
         try (var q = db.prepareStatement("SELECT count(*) FROM tt.audit_event WHERE event_type='OAUTH_TOKEN_ISSUED' "
@@ -218,9 +273,19 @@ public final class OAuthHttpsChecks {
             q.setObject(2,UUID.fromString(issued.headers().firstValue("X-Correlation-ID").orElseThrow()));
             try (var rows = q.executeQuery()) { assertTrue(rows.next()); assertEquals(1,rows.getInt(1)); }
         }
-        assertEquals("invalid_grant",json(send("/oauth/token",exchange,null,400)).getString("error"));
+        var replay = send("/oauth/token",exchange,null,400);
+        assertEquals("invalid_grant",json(replay).getString("error"));
+        assertAudit(replay,"OAUTH_CODE_REUSED",null);
         checkStoredExchange(true,true);
         send("/auth/me",null,bearer,401);
+    }
+
+    private void assertAudit(HttpResponse<String> response,String event,UUID actor) throws SQLException {
+        try (var q=db.prepareStatement("SELECT actor_id FROM tt.audit_event WHERE correlation_id=? AND event_type=?")) {
+            q.setObject(1,UUID.fromString(response.headers().firstValue("X-Correlation-ID").orElseThrow()));
+            q.setString(2,event);
+            try (var r=q.executeQuery()) { assertTrue(r.next()); assertEquals(actor,r.getObject(1)); assertFalse(r.next()); }
+        }
     }
 
     private void checkStoredExchange(boolean consumed, boolean revoked) throws SQLException {

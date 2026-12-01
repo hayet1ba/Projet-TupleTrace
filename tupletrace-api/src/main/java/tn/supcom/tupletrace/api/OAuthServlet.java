@@ -50,6 +50,21 @@ public class OAuthServlet extends HttpServlet {
         try {
             if (!req.isSecure()) { error(res, 400, "invalid_request"); return; }
             String route = req.getServletPath();
+            if ("POST".equals(req.getMethod()) && (route.equals(INTERACTION) || route.equals("/api/oauth/token"))) {
+                // Charge even requests which later fail parsing or roll back.
+                if (route.equals("/api/oauth/token")) tokenCors(req,res);
+                boolean allowed = transactions.run(db -> {
+                    try (var q = db.prepareStatement("SELECT tt.permit_oauth_post(?)")) {
+                        q.setString(1,route);
+                        try (var rows = q.executeQuery()) { return rows.next() && rows.getBoolean(1); }
+                    }
+                });
+                if (!allowed) {
+                    res.setHeader("Retry-After","60");
+                    error(res,429,"temporarily_unavailable");
+                    return;
+                }
+            }
             if ("GET".equals(req.getMethod()) && route.equals("/api/oauth/authorize")) {
                 authorize(req, res);
             } else if (route.equals(INTERACTION) && ("GET".equals(req.getMethod()) || "POST".equals(req.getMethod()))) {
@@ -61,6 +76,11 @@ public class OAuthServlet extends HttpServlet {
             }
         } catch (OAuthError.Failure refusal) {
             error(res, 400, refusal.error().wireName());
+        } catch (java.sql.SQLException storage) {
+            if ("TT429".equals(storage.getSQLState())) {
+                res.setHeader("Retry-After", "60");
+                error(res, 429, "temporarily_unavailable");
+            } else error(res, 503, "temporarily_unavailable");
         } catch (BadRequest | IllegalArgumentException malformed) {
             error(res, 400, "invalid_request");
         } catch (Exception unavailable) {
@@ -86,6 +106,7 @@ public class OAuthServlet extends HttpServlet {
 
     private void interaction(HttpServletRequest req, HttpServletResponse res) throws Exception {
         if (req.getQueryString() != null) throw new BadRequest();
+        var correlation = RequestCorrelation.current(req);
         var handle = handle(req.getCookies());
         var view = transactions.run(db -> store.view(db, handle));
         if (!clients.accepts(view.clientId(), view.redirectUri())) throw new BadRequest();
@@ -103,7 +124,9 @@ public class OAuthServlet extends HttpServlet {
         }
         String decision = one(fields, "action");
         if (decision.equals("deny")) {
-            transactions.run(db -> { store.deny(db, handle); return null; });
+            transactions.run(db -> { store.deny(db, handle);
+                auditInteraction(db, handle, AuditTrail.ProtocolEvent.OAUTH_AUTHORIZATION_DENIED, correlation);
+                return null; });
             cookie(res, "", 0);
             redirect(res, view.redirectUri() + "?error=access_denied&state=" + enc(view.state()));
         } else if (pending && decision.equals("login")) {
@@ -113,8 +136,15 @@ public class OAuthServlet extends HttpServlet {
             try {
                 var account = VerifiedAccount.verify(database, directory::loginMembership, email, password,
                         otp.isEmpty() ? null : otp, InetAddress.getByName(req.getRemoteAddr()), RequestCorrelation.current(req));
-                transactions.run(db -> { store.authenticate(db, handle, account); return null; });
+                transactions.run(db -> { store.authenticate(db, handle, account);
+                    auditInteraction(db, handle, AuditTrail.ProtocolEvent.AUTHENTICATION_SUCCEEDED, correlation);
+                    return null; });
             } catch (VerifiedAccount.Refusal refusal) {
+                transactions.run(db -> {
+                    AuditTrail.write(db, null, null, refusal.status() == 202 ? AuditTrail.ProtocolEvent.MFA_REQUIRED
+                            : refusal.factorRejected() ? AuditTrail.ProtocolEvent.MFA_REFUSED : AuditTrail.ProtocolEvent.AUTHENTICATION_REFUSED, handle.id(), correlation);
+                    return null;
+                });
                 form(req, res, view, csrf, refusal.status(), refusal.status() == 202 ? "Code de vérification requis." :
                         "Connexion refusée.");
                 return;
@@ -123,24 +153,51 @@ public class OAuthServlet extends HttpServlet {
             }
             redirect(res, req.getContextPath() + INTERACTION);
         } else if (!pending && decision.equals("allow")) {
-            var code = transactions.run(db -> store.approve(db, handle));
+            var code = transactions.run(db -> {
+                var issued = store.approve(db, handle);
+                auditInteraction(db, handle, AuditTrail.ProtocolEvent.OAUTH_AUTHORIZATION_GRANTED, correlation);
+                return issued;
+            });
             cookie(res, "", 0);
             redirect(res, view.redirectUri() + "?code=" + code.value() + "&state=" + enc(view.state()));
         } else throw new BadRequest();
     }
 
-    private void token(HttpServletRequest req, HttpServletResponse res) throws Exception {
+    private static void auditInteraction(java.sql.Connection db, OAuthStore.Interaction handle,
+                                         AuditTrail.ProtocolEvent event, UUID correlation) throws java.sql.SQLException {
+        try (var q = db.prepareStatement("SELECT tt.oauth_audit_interaction(?,?,?)")) {
+            q.setObject(1, handle.id());
+            q.setString(2, event.name());
+            q.setObject(3, correlation);
+            q.execute();
+        }
+    }
+
+    private void tokenCors(HttpServletRequest req, HttpServletResponse res) {
         res.addHeader("Vary", "Origin");
         String origin = req.getHeader("Origin");
         if (clients.acceptsOrigin(origin)) {
             res.setHeader("Access-Control-Allow-Origin", origin);
         }
+    }
+
+    private void token(HttpServletRequest req, HttpServletResponse res) throws Exception {
         if (req.getHeader("Authorization") != null) {
             res.setHeader("WWW-Authenticate", "Basic realm=\"TupleTrace\"");
             error(res, 401, "invalid_client");
             return;
         }
-        var result = transactions.exchange(store, body(req), RequestCorrelation.current(req));
+        var correlation = RequestCorrelation.current(req);
+        OAuthTransactions.Token result;
+        try {
+            result = transactions.exchange(store, body(req), correlation);
+        } catch (OAuthError.Failure refusal) {
+            transactions.run(db -> {
+                AuditTrail.write(db, null, null, AuditTrail.ProtocolEvent.OAUTH_EXCHANGE_REFUSED, null, correlation);
+                return null;
+            });
+            throw refusal;
+        }
         if (result == null) { error(res, 400, "invalid_grant"); return; }
         var json = Json.createObjectBuilder().add("access_token", result.value()).add("token_type", "Bearer")
                 .add("expires_in", result.seconds());
@@ -243,6 +300,9 @@ public class OAuthServlet extends HttpServlet {
         res.getWriter().print("<!doctype html><html lang=fr><meta charset=utf-8><title>TupleTrace</title>" +
                 "<main><h1>Autorisation TupleTrace</h1><p>Application : " + view.clientId() +
                 "</p><p>Accès demandé : " + (view.scope() == null ? "aucun" :
+                        ("datasets:read".equals(view.scope()) ? "Lire les jeux de données de votre organisation." : "") +
+                        ("datasets:import".equals(view.scope()) ? "Importer un jeu de données dans votre organisation." : "") +
+                        ("audit:read".equals(view.scope()) ? "Consulter le journal de votre organisation." : "") +
                         (OAuthScopes.profile(view.scope()) ? "Lire votre profil. " : "") +
                         (OAuthScopes.revokeFactor(view.scope()) ? "Révoquer votre facteur MFA." : "")) + "</p><p>" +
                 message + "</p><form method=post action=\"" + req.getContextPath() + INTERACTION + "\">" +

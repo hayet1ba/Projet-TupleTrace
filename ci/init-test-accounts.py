@@ -1,4 +1,7 @@
 """Provisionne les deux identités BASIC du serveur WildFly jetable, avant son démarrage."""
+import base64
+import secrets
+import subprocess
 import hashlib
 import os
 from pathlib import Path
@@ -30,4 +33,11 @@ def provision(directory):
 
 
 if __name__ == "__main__":
-    provision(Path(sys.argv[1]))
+    if sys.argv[1] == "--oauth-owner":
+        # Ephemeral IAM credentials are supplied only to the disposable HTTPS test process.
+        env = dict(os.environ, TT_OWNER_PASSWORD=secrets.token_urlsafe(32),
+                   TT_OWNER_SEED=base64.b64encode(secrets.token_bytes(20)).decode("ascii"))
+        subprocess.run(["java", "-cp", sys.argv[2], "tn.supcom.tupletrace.db.OAuthHttpsChecks",
+                        sys.argv[3]], env=env, check=True)
+    else:
+        provision(Path(sys.argv[1]))

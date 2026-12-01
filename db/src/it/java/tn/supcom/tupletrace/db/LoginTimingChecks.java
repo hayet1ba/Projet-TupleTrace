@@ -118,7 +118,7 @@ final class LoginTimingChecks {
         var response = client.send(attempt.request, HttpResponse.BodyHandlers.ofByteArray());
         long elapsed = System.nanoTime() - start;
         assertTrue(response.statusCode() == 401 || response.statusCode() == 429, "Unexpected HTTP " + response.statusCode());
-        assertEquals(0, response.body().length);
+        AccountApiChecks.problem(new String(response.body(), java.nio.charset.StandardCharsets.UTF_8), response.statusCode(), response.headers());
         assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow());
         return new Observation(response.statusCode(), elapsed / 1_000_000.0);
     }

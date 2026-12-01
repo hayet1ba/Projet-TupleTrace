@@ -90,7 +90,7 @@ class PostgresIT {
         var migrations = flyway.info().all();
         var versions = java.util.Arrays.stream(migrations).filter(m -> m.getVersion() != null)
                 .map(m -> m.getVersion().getVersion()).collect(java.util.stream.Collectors.toSet());
-        for (int i = 1; i <= 9; i++) assertTrue(versions.contains(Integer.toString(i)), "Missing V" + i);
+        for (int i = 1; i <= 11; i++) assertTrue(versions.contains(Integer.toString(i)), "Missing V" + i);
         assertEquals(migrations.length, initialMigrations);
         for (var migration : migrations) assertTrue(migration.getState().isResolved() && migration.getState().isApplied());
         flyway.validate();
@@ -236,7 +236,15 @@ class PostgresIT {
             read.setObject(1, correlation);
             try (var rows = read.executeQuery()) {
                 assertTrue(rows.next());
-                assertArrayEquals(new byte[32], rows.getBytes("previous_hash"));
+                try (var predecessor = db.prepareStatement("SELECT coalesce((SELECT event_hash FROM tt.audit_event "
+                        + "WHERE sequence_no<(SELECT min(sequence_no) FROM tt.audit_event WHERE correlation_id=?) "
+                        + "ORDER BY sequence_no DESC LIMIT 1),decode(repeat('00',32),'hex'))")) {
+                    predecessor.setObject(1,correlation);
+                    try (var prior = predecessor.executeQuery()) {
+                        assertTrue(prior.next());
+                        assertArrayEquals(prior.getBytes(1),rows.getBytes("previous_hash"));
+                    }
+                }
                 byte[] firstHash = rows.getBytes("event_hash");
                 assertTrue(rows.next());
                 assertArrayEquals(firstHash, rows.getBytes("previous_hash"));

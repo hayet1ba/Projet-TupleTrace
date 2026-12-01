@@ -96,11 +96,26 @@
     <web-resource-collection>
       <web-resource-name>OAuth bearer CORS preflight</web-resource-name>
       <url-pattern>/api/auth/me</url-pattern><url-pattern>/api/auth/logout</url-pattern>
-      <url-pattern>/api/auth/factor/revoke</url-pattern><http-method>OPTIONS</http-method>
+      <url-pattern>/api/auth/factor/revoke</url-pattern><url-pattern>/api/audit</url-pattern><url-pattern>/api/datasets</url-pattern><http-method>OPTIONS</http-method>
     </web-resource-collection>
     <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
   </security-constraint>
+  <security-constraint>
+    <web-resource-collection><web-resource-name>Audit</web-resource-name><url-pattern>/api/audit</url-pattern><http-method>GET</http-method></web-resource-collection>
+    <auth-constraint><role-name>AUDITEUR</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
   <security-role><role-name>AUTHENTICATED_ACCOUNT</role-name></security-role>
+  <security-constraint>
+    <web-resource-collection><web-resource-name>Dataset import</web-resource-name><url-pattern>/api/datasets</url-pattern><http-method>POST</http-method></web-resource-collection>
+    <auth-constraint><role-name>PROPRIETAIRE</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection><web-resource-name>Reserved dataset routes</web-resource-name><url-pattern>/api/datasets/*</url-pattern></web-resource-collection>
+    <auth-constraint/>
+  </security-constraint>
+  <security-role><role-name>PROPRIETAIRE</role-name></security-role>
   <security-role><role-name>AUDITEUR</role-name></security-role>
   <deny-uncovered-http-methods/>
 </web-app>

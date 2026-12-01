@@ -51,8 +51,21 @@ public class LoginResource {
             var account = VerifiedAccount.verify(database, directory::loginMembership, fields.get("email"), password,
                     fields.get("otp"), InetAddress.getByName(request.getRemoteAddr()), RequestCorrelation.current(request));
             String token = tokens.issue(account.subject(), account.organization(), account.proof());
+            try (var db = database.getConnection()) {
+                db.setAutoCommit(false);
+                try {
+                    var id = RequestCorrelation.current(request);
+                    AuditTrail.write(db, account.organization(), account.subject(), AuditTrail.ProtocolEvent.AUTHENTICATION_SUCCEEDED,null,id);
+                    db.commit();
+                } catch (SQLException failure) { db.rollback(); throw failure; }
+            }
             return response(200).entity(Map.of("access_token", token, "token_type", "Bearer")).build();
         } catch (VerifiedAccount.Refusal refusal) {
+            try (var db = database.getConnection()) {
+                var event = refusal.status() == 202 ? AuditTrail.ProtocolEvent.MFA_REQUIRED :
+                        refusal.factorRejected() ? AuditTrail.ProtocolEvent.MFA_REFUSED : AuditTrail.ProtocolEvent.AUTHENTICATION_REFUSED;
+                AuditTrail.write(db,null,null,event,null,RequestCorrelation.current(request));
+            } catch (SQLException unavailable) { return response(503).build(); }
             if (refusal.status() == 202) return response(202).entity(Map.of("next", "totp")).build();
             return response(refusal.status()).build();
         } catch (SQLException | IOException | GeneralSecurityException | IllegalStateException unavailable) {

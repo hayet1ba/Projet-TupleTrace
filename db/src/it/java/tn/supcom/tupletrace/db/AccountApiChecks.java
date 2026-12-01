@@ -88,7 +88,8 @@ public final class AccountApiChecks {
     }
 
     private String login(String name, String supplied, String otp, int expected) throws Exception {
-        String body = credentials(name, supplied, otp, expected).body();
+        var response = credentials(name, supplied, otp, expected);
+        String body = response.body();
         if (expected == 202) {
             try (var reader = Json.createReader(new StringReader(body))) {
                 var challenge = reader.readObject();
@@ -98,10 +99,25 @@ public final class AccountApiChecks {
             return null;
         }
         if (expected != 200) {
-            assertTrue(body.isBlank());
+            problem(body, expected, response.headers());
             return null;
         }
         return accessToken(body);
+    }
+
+    static void problem(String body, int status, java.net.http.HttpHeaders headers) {
+        assertTrue(headers.firstValue("Content-Type").orElseThrow().startsWith("application/problem+json"));
+        String id = UUID.fromString(headers.firstValue("X-Correlation-ID").orElseThrow()).toString();
+        try (var reader = Json.createReader(new StringReader(body))) {
+            var p = reader.readObject();
+            assertEquals(Set.of("type","title","status","instance","traceId"), p.keySet());
+            assertEquals("about:blank", p.getString("type"));
+            assertEquals(status, p.getInt("status"));
+            assertEquals(Map.of(400,"Bad Request",401,"Unauthorized",403,"Forbidden",404,"Not Found",409,"Conflict",
+                    429,"Too Many Requests",500,"Internal Server Error",503,"Service Unavailable").get(status), p.getString("title"));
+            assertEquals("urn:uuid:" + id, p.getString("instance"));
+            assertEquals(id, p.getString("traceId"));
+        }
     }
 
     private static String accessToken(String body) {
@@ -193,7 +209,8 @@ public final class AccountApiChecks {
     private void checkScope(String token) throws Exception {
         var foreign = request("/organizations/" + other, null, token, 404);
         var missing = request("/organizations/" + UUID.randomUUID(), null, token, 404);
-        assertTrue(foreign.body().isEmpty() && missing.body().isEmpty());
+        problem(foreign.body(), 404, foreign.headers());
+        problem(missing.body(), 404, missing.headers());
         assertEquals("no-store", foreign.headers().firstValue("Cache-Control").orElseThrow());
         checkEvent(foreign, "IAM_ORGANIZATION_NOT_FOUND", user, org, null);
     }
@@ -286,6 +303,17 @@ public final class AccountApiChecks {
         String accepted = TotpFactor.code(seed, step());
         token = concurrentLogin(accepted);
         assertProfile(request("/auth/me", null, token, 200), user, org, "AUDITEUR");
+        var signer = tokens(Clock.systemUTC());
+        String auditToken = signer.issueOAuth(operator,user,org,signer.verify(token).proof(),"audit:read");
+        var page = request("/audit?limit=1",null,auditToken,200);
+        try (var reader = Json.createReader(new StringReader(page.body()))) {
+            var entries = reader.readArray();
+            assertEquals(1,entries.size());
+            assertEquals(Set.of("position","traceId","event","occurredAt"),entries.getJsonObject(0).keySet());
+        }
+        request("/audit?limit=101",null,auditToken,400);
+        request("/audit?organization="+other,null,auditToken,400);
+        request("/audit",null,token,403);
         login(email, password, accepted, 401);
         request("/private", null, token, 200);
         var metadata = request(mine, null, token, 200);
@@ -376,10 +404,10 @@ public final class AccountApiChecks {
         try {
             var failedLogout = request("/auth/logout", "{}", second, 500);
             assertNoSuccess(failedLogout, "IAM_LOGOUT");
-            assertTrue(failedLogout.body().isBlank());
+            problem(failedLogout.body(), 500, failedLogout.headers());
             request(mine, null, second, 200);
             var failedRevocation = request("/auth/factor/revoke", "{}", second, 500);
-            assertTrue(failedRevocation.body().isBlank());
+            problem(failedRevocation.body(), 500, failedRevocation.headers());
             assertNoSuccess(failedRevocation, "IAM_FACTOR_REVOKED");
         } finally {
             update("GRANT EXECUTE ON FUNCTION " + audit + " TO tt_app");

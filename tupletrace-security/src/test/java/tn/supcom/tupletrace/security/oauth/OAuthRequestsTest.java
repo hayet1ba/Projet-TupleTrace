@@ -117,6 +117,12 @@ class OAuthRequestsTest {
         assertEquals("opaque-test-value", accepted.state());
         assertEquals("profile", accepted.scope());
         assertFalse(accepted.toString().contains(accepted.state()));
+        for (String scope : List.of("datasets:read","datasets:import")) {
+            p.put("scope",List.of(scope));
+            assertEquals(scope,OAuthRequests.authorize(clients,p).scope());
+            assertFalse(OAuthScopes.profile(scope));
+            assertFalse(OAuthScopes.revokeFactor(scope));
+        }
         p.put("scope", List.of("admin"));
         rejected(INVALID_SCOPE, () -> OAuthRequests.authorize(clients,p));
         p.remove("scope");

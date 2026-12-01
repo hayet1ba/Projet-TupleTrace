@@ -16,6 +16,7 @@ import java.sql.SQLException;
 
 @ApplicationScoped
 public class AccountAuthentication implements HttpAuthenticationMechanism {
+    @jakarta.annotation.Resource(lookup="java:/jdbc/TupleTraceDS") javax.sql.DataSource database;
     @Inject AccessTokens tokens;
     @Inject AccountDirectory directory;
 
@@ -52,9 +53,13 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
                 var proof = token.proof();
                 if (proof == null && (member.privileged() || member.factor() != null)) return unauthorized(response);
                 if (proof != null && (!member.confirmed() || !proof.factor().equals(member.factor()))) return unauthorized(response);
-                if (!scopeAllows(token.oauthScope(), request.getMethod(), path)) {
-                    response.setStatus(403);
-                    response.setHeader("WWW-Authenticate", "Bearer error=\"insufficient_scope\"");
+                boolean scopeAccepted = scopeAllows(token.oauthScope(), request.getMethod(), path);
+                if (!scopeAccepted || !datasetRoleAllows(path, member.groups()) || (path.equals("/api/audit") && !member.groups().contains("AUDITEUR"))) {
+                    try (var db = database.getConnection()) {
+                        AuditTrail.append(db,token,AuditTrail.Event.IAM_AUTHORIZATION_DENIED,null,RequestCorrelation.current(request));
+                    }
+                    securityProblem(response, 403);
+                    if (!scopeAccepted) response.setHeader("WWW-Authenticate", "Bearer error=\"insufficient_scope\"");
                     return AuthenticationStatus.SEND_FAILURE;
                 }
                 request.setAttribute(AccessTokens.Identity.class.getName(), token);
@@ -63,21 +68,53 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
             }
             return unauthorized(response);
         } catch (IOException | GeneralSecurityException | SQLException unavailable) {
-            response.setStatus(503);
+            securityProblem(response, 503);
             response.setHeader("Cache-Control", "no-store");
             return AuthenticationStatus.SEND_FAILURE;
         }
     }
 
+    private static void securityProblem(HttpServletResponse response, int status) {
+        response.setStatus(status);
+        response.setHeader("Cache-Control","no-store");
+        response.setContentType("application/problem+json");
+        try {
+            var id = java.util.UUID.fromString(response.getHeader(RequestCorrelation.HEADER));
+            response.getWriter().write(ProblemResponses.body(status, id.toString()));
+        } catch (IOException unavailable) {
+            // The client disconnected. Preserve the original security decision.
+        }
+    }
+
+    static boolean datasetRoleAllows(String path, java.util.Set<String> roles) {
+        return !"/api/datasets".equals(path) || roles.contains("PROPRIETAIRE");
+    }
+
     static boolean scopeAllows(String scope, String method, String path) {
+        if (path.startsWith("/api/datasets")) {
+            return path.equals("/api/datasets") && method.equals("POST") && "datasets:import".equals(scope);
+        }
+        if (path.equals("/api/audit")) return "GET".equals(method) && "audit:read".equals(scope);
         if (scope == null) return true; // Existing IAM tokens.
         if ("POST".equals(method)) return "/api/auth/logout".equals(path) ||
                 (OAuthScopes.revokeFactor(scope) && "/api/auth/factor/revoke".equals(path));
         return OAuthScopes.profile(scope) && "GET".equals(method) && "/api/auth/me".equals(path);
     }
 
-    private static AuthenticationStatus unauthorized(HttpServletResponse response) {
-        response.setStatus(401);
+    void auditAnonymousDenial(java.util.UUID correlation) throws SQLException {
+        try (var db = database.getConnection()) {
+            AuditTrail.write(db,null,null,AuditTrail.ProtocolEvent.IAM_ACCESS_REFUSED,null,correlation);
+        }
+    }
+
+    private AuthenticationStatus unauthorized(HttpServletResponse response) {
+        try {
+            auditAnonymousDenial(java.util.UUID.fromString(response.getHeader(RequestCorrelation.HEADER)));
+        } catch (SQLException unavailable) {
+            securityProblem(response,503);
+            return AuthenticationStatus.SEND_FAILURE;
+        }
+        securityProblem(response, 401);
         response.setHeader("Cache-Control", "no-store");
         response.setHeader("WWW-Authenticate", "Bearer realm=\"TupleTrace\"");
         return AuthenticationStatus.SEND_FAILURE;
