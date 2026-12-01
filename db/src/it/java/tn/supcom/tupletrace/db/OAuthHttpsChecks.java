@@ -32,12 +32,21 @@ public final class OAuthHttpsChecks {
     private final Connection db;
     private final String state = OAuthSecret.generate().value();
     private final String verifier = OAuthSecret.generate().value();
-    private final UUID user = UUID.randomUUID();
-    private final String email = user + "@example.invalid";
+    private final UUID user;
+    private final String email;
     private final String password = Objects.requireNonNull(System.getenv("TT_OWNER_PASSWORD"));
     private String cookie;
 
-    private OAuthHttpsChecks(Connection db, HttpClient http) { this.db = db; this.http = http; }
+    private OAuthHttpsChecks(Connection db, HttpClient http) {
+        this(db, http, UUID.randomUUID());
+    }
+
+    private OAuthHttpsChecks(Connection db, HttpClient http, UUID user) {
+        this.db = db;
+        this.http = http;
+        this.user = user;
+        this.email = user + "@example.invalid";
+    }
 
     public static void main(String[] args) throws Exception {
         var trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
@@ -282,7 +291,7 @@ public final class OAuthHttpsChecks {
             try(var r=q.executeQuery()) { assertTrue(r.next()); assertEquals(1,r.getInt(1)); }
         }
 
-        var recoveredFlow=new OAuthHttpsChecks(db,http);
+        var recoveredFlow = new OAuthHttpsChecks(db, http, user);
         String recoveredBearer=recoveredFlow.tokenFor("profile",recoveryCode).getString("access_token");
         assertEquals(user.toString(),json(recoveredFlow.send("/auth/me",null,recoveredBearer,200)).getString("id"));
         try(var q=db.prepareStatement("SELECT used_recovery FROM tt.oauth_interaction WHERE subject=? AND state=?")) {
