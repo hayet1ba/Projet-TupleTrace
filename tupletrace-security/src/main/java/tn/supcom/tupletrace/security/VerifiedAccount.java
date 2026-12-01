@@ -49,7 +49,8 @@ public final class VerifiedAccount {
         TotpFactor.Proof factor = null;
         if (member.requiresFactor() || otp != null) {
             if (otp == null) throw new Refusal(202);
-            factor = TotpFactor.verify(database, result.userId(), member.organization(), otp, correlation);
+            factor = otp.length()==43 ? IamCredentials.recover(database,result.userId(),member.organization(),otp,correlation)
+                    : TotpFactor.verify(database, result.userId(), member.organization(), otp, correlation);
             if (factor == null) throw new Refusal(401,true);
         }
         return new VerifiedAccount(result, member.organization(), factor);

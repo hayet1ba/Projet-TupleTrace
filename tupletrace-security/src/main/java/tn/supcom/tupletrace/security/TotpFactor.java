@@ -18,7 +18,9 @@ import java.util.*;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 
 public final class TotpFactor {
-    public record Proof(UUID factor, Instant time) {}
+    public record Proof(UUID factor, Instant time, boolean recovered) {
+        public Proof(UUID factor, Instant time) { this(factor,time,false); }
+    }
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -84,7 +86,7 @@ public final class TotpFactor {
         return verify(database,user,org,input,UUID.randomUUID());
     }
 
-    static Proof verify(DataSource database, UUID user, UUID org, String input, UUID correlation)
+    public static Proof verify(DataSource database, UUID user, UUID org, String input, UUID correlation)
             throws SQLException, GeneralSecurityException, IOException {
         if (!input.matches("[0-9]{6}")) return null;
         UUID factor;

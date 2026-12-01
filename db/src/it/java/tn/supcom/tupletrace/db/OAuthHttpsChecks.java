@@ -32,12 +32,21 @@ public final class OAuthHttpsChecks {
     private final Connection db;
     private final String state = OAuthSecret.generate().value();
     private final String verifier = OAuthSecret.generate().value();
-    private final UUID user = UUID.randomUUID();
-    private final String email = user + "@example.invalid";
+    private final UUID user;
+    private final String email;
     private final String password = Objects.requireNonNull(System.getenv("TT_OWNER_PASSWORD"));
     private String cookie;
 
-    private OAuthHttpsChecks(Connection db, HttpClient http) { this.db = db; this.http = http; }
+    private OAuthHttpsChecks(Connection db, HttpClient http) {
+        this(db, http, UUID.randomUUID());
+    }
+
+    private OAuthHttpsChecks(Connection db, HttpClient http, UUID user) {
+        this.db = db;
+        this.http = http;
+        this.user = user;
+        this.email = user + "@example.invalid";
+    }
 
     public static void main(String[] args) throws Exception {
         var trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
@@ -52,6 +61,8 @@ public final class OAuthHttpsChecks {
             assertTrue(rows.next() && "tupletrace_test".equals(rows.getString(1)) && "tt_migrator".equals(rows.getString(2)));
             new OAuthHttpsChecks(db, http).verify();
             new OAuthHttpsChecks(db, http).datasetBoundary();
+            new OAuthHttpsChecks(db, http).recoveryBoundary();
+            new OAuthHttpsChecks(db, http).iamAccessBoundary();
         }
     }
 
@@ -186,6 +197,149 @@ public final class OAuthHttpsChecks {
         }
         sql("DELETE FROM tt.role_assignment WHERE user_id=? AND role_name='PROPRIETAIRE'",user);
         send("/datasets",Map.of(),bearer,403);
+
+        var read=new OAuthHttpsChecks(db,http);
+        byte[] readSeed=read.enrollOwner(UUID.randomUUID());
+        String readBearer=read.tokenFor("datasets:read",TotpFactor.code(readSeed,Instant.now().getEpochSecond()/30))
+                .getString("access_token");
+        assertDatasetStatus("GET","/datasets",readBearer,405); // Resource exists for POST only; GET is not implemented.
+        assertDatasetStatus("GET","/datasets/"+UUID.randomUUID(),readBearer,404);
+        assertDatasetStatus("GET","/datasets/not-a-uuid",readBearer,403);
+        assertDatasetStatus("POST","/datasets",readBearer,403);
+        assertDatasetStatus("POST","/datasets/"+UUID.randomUUID()+"/protect",readBearer,403);
+
+        var protect=new OAuthHttpsChecks(db,http);
+        byte[] protectSeed=protect.enrollOwner(UUID.randomUUID());
+        String protectBearer=protect.tokenFor("datasets:protect",TotpFactor.code(protectSeed,Instant.now().getEpochSecond()/30))
+                .getString("access_token");
+        assertDatasetStatus("POST","/datasets/"+UUID.randomUUID()+"/protect",protectBearer,404);
+        assertDatasetStatus("GET","/datasets",protectBearer,403);
+        assertDatasetStatus("POST","/datasets",protectBearer,403);
+        assertDatasetStatus("POST","/datasets/"+UUID.randomUUID()+"/unknown",protectBearer,403);
+
+        var wrongRole=new OAuthHttpsChecks(db,http);
+        byte[] memberSeed=wrongRole.enrollOrdinaryMember();
+        String memberBearer=wrongRole.tokenFor("datasets:import",TotpFactor.code(memberSeed,Instant.now().getEpochSecond()/30))
+                .getString("access_token");
+        assertDatasetStatus("POST","/datasets",memberBearer,403);
+    }
+
+    private void assertDatasetStatus(String method,String path,String bearer,int expected) throws Exception {
+        var request=HttpRequest.newBuilder(URI.create(BASE+path)).timeout(Duration.ofSeconds(15))
+                .header("Authorization","Bearer "+bearer).method(method,HttpRequest.BodyPublishers.noBody()).build();
+        var response=http.send(request,HttpResponse.BodyHandlers.ofString());
+        assertEquals(expected,response.statusCode(),method+" "+path);
+        assertEquals("no-store",response.headers().firstValue("Cache-Control").orElse(""));
+    }
+
+    private byte[] enrollOrdinaryMember() throws Exception {
+        UUID org=UUID.randomUUID();
+        sql("INSERT INTO tt.organization(id,name,status) VALUES (?,'Recovery HTTPS','ACTIVE')",org);
+        sql("INSERT INTO tt.app_user(id,email,organization_id,status) VALUES (?,?,?,'ACTIVE')",user,email,org);
+        PasswordAccounts.enroll(db,user,password.toCharArray());
+        sql("INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'DESTINATAIRE')",org,user);
+        byte[] seed=Base64.getDecoder().decode(System.getenv("TT_OWNER_SEED"));
+        TotpFactor.enroll(db,user,seed);
+        return seed;
+    }
+
+    private JsonObject tokenFor(String scope,String otp) throws Exception {
+        String loginCsrf=start(scope);
+        send("/oauth/interaction",Map.of("csrf",loginCsrf,"action","login","email",email,
+                "password",password,"otp",otp),null,303);
+        String consent=csrf(send("/oauth/interaction",null,null,200));
+        String callback=location(send("/oauth/interaction",Map.of("csrf",consent,"action","allow"),null,303));
+        assertTrue(callback.startsWith(CALLBACK+"?code=") && callback.endsWith("&state="+state));
+        String code=callback.substring(callback.indexOf("?code=")+6,callback.indexOf("&state="));
+        return json(send("/oauth/token",Map.of("grant_type","authorization_code","client_id","tupletrace-pwa",
+                "redirect_uri",CALLBACK,"code",code,"code_verifier",verifier),null,200));
+    }
+
+    private void recoveryBoundary() throws Exception {
+        byte[] seed=enrollOrdinaryMember();
+        String totp=TotpFactor.code(seed,Instant.now().getEpochSecond()/30);
+        String recoveryBearer=tokenFor("iam:recovery",totp).getString("access_token");
+        var rotate=HttpRequest.newBuilder(URI.create(BASE+"/iam/recovery"))
+                .header("Authorization","Bearer "+recoveryBearer).header("Content-Type","application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(Json.createObjectBuilder()
+                        .add("otp",TotpFactor.code(seed,Instant.now().getEpochSecond()/30+1)).build().toString()))
+                .build();
+        var rotated=http.send(rotate,HttpResponse.BodyHandlers.ofString());
+        assertEquals(200,rotated.statusCode());
+        assertEquals("no-store",rotated.headers().firstValue("Cache-Control").orElse(""));
+        JsonObject body=json(rotated);
+        var codes=body.getJsonArray("codes");
+        assertEquals(8,codes.size());
+        var unique=new HashSet<String>();
+        for(int i=0;i<codes.size();i++) unique.add(codes.getString(i));
+        assertEquals(8,unique.size());
+
+        String recoveryCode=codes.getString(0);
+        byte[] digest=tn.supcom.tupletrace.security.IamCredentials.digest(recoveryCode);
+        try(var q=db.prepareStatement("SELECT count(*) FROM tt.iam_ticket WHERE subject=? AND purpose='recovery' AND digest=?")) {
+            q.setObject(1,user); q.setBytes(2,digest);
+            try(var r=q.executeQuery()) { assertTrue(r.next()); assertEquals(1,r.getInt(1)); }
+        }
+
+        var wrongScope=new OAuthHttpsChecks(db,http);
+        String wrongScopeCsrf=wrongScope.start("iam:recovery");
+        var recoveryScopeRefusal=wrongScope.send("/oauth/interaction",Map.of("csrf",wrongScopeCsrf,"action","login","email",email,
+                "password",password,"otp",recoveryCode),null,401);
+        assertAudit(recoveryScopeRefusal,"MFA_REFUSED",null);
+        try(var q=db.prepareStatement("SELECT count(*) FROM tt.iam_ticket WHERE subject=? AND purpose='recovery' AND digest=?")) {
+            q.setObject(1,user); q.setBytes(2,digest);
+            try(var r=q.executeQuery()) { assertTrue(r.next()); assertEquals(1,r.getInt(1)); }
+        }
+
+        var recoveredFlow = new OAuthHttpsChecks(db, http, user);
+        String recoveredBearer=recoveredFlow.tokenFor("profile",recoveryCode).getString("access_token");
+        assertEquals(user.toString(),json(recoveredFlow.send("/auth/me",null,recoveredBearer,200)).getString("id"));
+        try(var q=db.prepareStatement("SELECT used_recovery FROM tt.oauth_interaction WHERE subject=? AND state=?")) {
+            q.setObject(1,user); q.setString(2,recoveredFlow.state);
+            try(var r=q.executeQuery()) { assertTrue(r.next()); assertTrue(r.getBoolean(1)); assertFalse(r.next()); }
+        }
+        try(var q=db.prepareStatement("SELECT count(*) FROM tt.iam_ticket WHERE subject=? AND purpose='recovery' AND digest=?")) {
+            q.setObject(1,user); q.setBytes(2,digest);
+            try(var r=q.executeQuery()) { assertTrue(r.next()); assertEquals(0,r.getInt(1)); }
+        }
+        try(var q=db.prepareStatement("SELECT count(*) FROM tt.audit_event WHERE actor_id=? AND event_type='IAM_RECOVERY_CONSUMED'")) {
+            q.setObject(1,user);
+            try(var r=q.executeQuery()) { assertTrue(r.next()); assertEquals(1,r.getInt(1)); }
+        }
+        var rejectedRecoveryEndpoint=HttpRequest.newBuilder(URI.create(BASE+"/iam/recovery"))
+                .header("Authorization","Bearer "+recoveredBearer).header("Content-Type","application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(Json.createObjectBuilder().add("otp",totp).build().toString()))
+                .build();
+        var rejectedRecovery=http.send(rejectedRecoveryEndpoint,HttpResponse.BodyHandlers.ofString());
+        // Recovery evidence is not accepted for this endpoint.
+        assertEquals(401,rejectedRecovery.statusCode());
+        assertTrue(rejectedRecovery.headers().firstValue("WWW-Authenticate")
+                .orElseThrow().startsWith("Bearer"));
+        assertEquals("no-store",rejectedRecovery.headers().firstValue("Cache-Control").orElse(""));
+
+        var reuse=new OAuthHttpsChecks(db,http);
+        String csrf=reuse.start("profile");
+        var refused=reuse.send("/oauth/interaction",Map.of("csrf",csrf,"action","login","email",email,
+                "password",password,"otp",recoveryCode),null,401);
+        assertAudit(refused,"MFA_REFUSED",null);
+    }
+
+    private void iamAccessBoundary() throws Exception {
+        for(String address : List.of("absent-"+UUID.randomUUID()+"@example.invalid","invalid")) {
+            var reset=HttpRequest.newBuilder(URI.create(BASE+"/iam/access/request-reset"))
+                    .header("Content-Type","application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(Json.createObjectBuilder().add("email",address).build().toString()))
+                    .build();
+            var result=http.send(reset,HttpResponse.BodyHandlers.ofString());
+            assertEquals(202,result.statusCode());
+            assertTrue(result.body().isEmpty());
+            assertEquals("no-store",result.headers().firstValue("Cache-Control").orElseThrow());
+        }
+        var admin=HttpRequest.newBuilder(URI.create(BASE+"/iam/admin/invite"))
+                .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        var denied=http.send(admin,HttpResponse.BodyHandlers.ofString());
+        assertEquals(401,denied.statusCode());
+        assertTrue(denied.headers().firstValue("WWW-Authenticate").orElseThrow().startsWith("Bearer"));
     }
 
     private void verify() throws Exception {

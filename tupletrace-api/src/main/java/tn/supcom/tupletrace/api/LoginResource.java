@@ -48,12 +48,22 @@ public class LoginResource {
             Map<String, String> fields = credentials(bytes);
             if (fields == null) return response(400).build();
             password = fields.remove("password").toCharArray();
+            if (fields.getOrDefault("otp", "").length()==43) return response(403).build();
+            var started=java.time.Instant.now();
             var account = VerifiedAccount.verify(database, directory::loginMembership, fields.get("email"), password,
                     fields.get("otp"), InetAddress.getByName(request.getRemoteAddr()), RequestCorrelation.current(request));
+            if (account.proof()!=null && account.proof().recovered()) return response(403).build();
             String token = tokens.issue(account.subject(), account.organization(), account.proof());
             try (var db = database.getConnection()) {
                 db.setAutoCommit(false);
                 try {
+                    try(var q=db.prepareStatement("SELECT tt.iam_session_current(?,?)")) {
+                        q.setObject(1,account.subject());
+                        q.setTimestamp(2,java.sql.Timestamp.from(started));
+                        try(var r=q.executeQuery()) {
+                            if(!r.next() || !r.getBoolean(1)) { db.rollback(); return response(401).build(); }
+                        }
+                    }
                     var id = RequestCorrelation.current(request);
                     AuditTrail.write(db, account.organization(), account.subject(), AuditTrail.ProtocolEvent.AUTHENTICATION_SUCCEEDED,null,id);
                     db.commit();

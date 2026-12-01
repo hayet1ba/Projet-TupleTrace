@@ -132,6 +132,14 @@ public class OAuthServlet extends HttpServlet {
         } else if (pending && decision.equals("login")) {
             String email = one(fields, "email");
             String otp = fields.containsKey("otp") ? one(fields, "otp") : "";
+            if (otp.length() == 43 && !"profile".equals(view.scope())) {
+                transactions.run(db -> {
+                    AuditTrail.write(db, null, null, AuditTrail.ProtocolEvent.MFA_REFUSED, handle.id(), correlation);
+                    return null;
+                });
+                form(req,res,view,csrf,401,"Connexion refusée.");
+                return;
+            }
             char[] password = one(fields, "password").toCharArray();
             try {
                 var account = VerifiedAccount.verify(database, directory::loginMembership, email, password,
@@ -293,7 +301,7 @@ public class OAuthServlet extends HttpServlet {
         String controls = view.phase().equals("PENDING") ?
                 "<label>Courriel <input type=email name=email autocomplete=username required></label> " +
                 "<label>Mot de passe <input type=password name=password autocomplete=current-password required></label> " +
-                "<label>Code MFA <input name=otp inputmode=numeric autocomplete=one-time-code></label> " +
+                "<label>Code MFA <input name=otp autocomplete=one-time-code></label> " +
                 "<button name=action value=login>Se connecter</button>" :
                 "<button name=action value=allow>Autoriser</button>";
         // client_id uses the registry's unreserved ASCII alphabet; scope and messages are closed sets.
@@ -301,6 +309,9 @@ public class OAuthServlet extends HttpServlet {
                 "<main><h1>Autorisation TupleTrace</h1><p>Application : " + view.clientId() +
                 "</p><p>Accès demandé : " + (view.scope() == null ? "aucun" :
                         ("datasets:read".equals(view.scope()) ? "Lire les jeux de données de votre organisation." : "") +
+                        ("iam:admin".equals(view.scope()) ? "Administrer les comptes ordinaires de votre organisation." : "") +
+                        ("iam:recovery".equals(view.scope()) ? "Renouveler vos codes de secours." : "") +
+                        ("datasets:protect".equals(view.scope()) ? "Protéger un jeu de données de votre organisation." : "") +
                         ("datasets:import".equals(view.scope()) ? "Importer un jeu de données dans votre organisation." : "") +
                         ("audit:read".equals(view.scope()) ? "Consulter le journal de votre organisation." : "") +
                         (OAuthScopes.profile(view.scope()) ? "Lire votre profil. " : "") +

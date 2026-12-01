@@ -90,7 +90,7 @@ class PostgresIT {
         var migrations = flyway.info().all();
         var versions = java.util.Arrays.stream(migrations).filter(m -> m.getVersion() != null)
                 .map(m -> m.getVersion().getVersion()).collect(java.util.stream.Collectors.toSet());
-        for (int i = 1; i <= 11; i++) assertTrue(versions.contains(Integer.toString(i)), "Missing V" + i);
+        for (int i = 1; i <= 13; i++) assertTrue(versions.contains(Integer.toString(i)), "Missing V" + i);
         assertEquals(migrations.length, initialMigrations);
         for (var migration : migrations) assertTrue(migration.getState().isResolved() && migration.getState().isApplied());
         flyway.validate();
@@ -103,6 +103,264 @@ class PostgresIT {
         try (var admin = migrator()) {
             new OAuthPersistenceChecks(this::application, admin).verify();
         }
+    }
+
+    @Test
+    void concurrentActivationConsumesTicketOnce() throws Exception {
+        byte[] digest=new byte[32];
+        new java.security.SecureRandom().nextBytes(digest);
+        UUID correlation=UUID.randomUUID();
+        try(var db=migrator()) {
+            UUID org=UUID.fromString(scalar(db,"INSERT INTO tt.organization(name,status) VALUES ('Concurrent IAM','ACTIVE') RETURNING id"));
+            UUID user=UUID.fromString(scalar(db,"INSERT INTO tt.app_user(organization_id,email) VALUES (?,?) RETURNING id",org,UUID.randomUUID()+"@example.invalid"));
+            execute(db,"INSERT INTO tt.iam_ticket VALUES (?,?,'invite',?,clock_timestamp()+interval '1 minute',NULL)",user,org,digest);
+        }
+        var barrier=new java.util.concurrent.CyclicBarrier(2);
+        try(var workers=java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<String> consume=()->{
+                try(var db=application()) {
+                    execute(db,"SET statement_timeout='5s'");
+                    barrier.await(5,java.util.concurrent.TimeUnit.SECONDS);
+                    return scalar(db,"SELECT tt.iam_redeem('invite',?,?,?,?)",digest,new byte[16],new byte[32],correlation);
+                }
+            };
+            var first=workers.submit(consume);
+            var second=workers.submit(consume);
+            var actual=java.util.List.of(first.get(12,java.util.concurrent.TimeUnit.SECONDS),second.get(12,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(1,java.util.Collections.frequency(actual,"t"));
+            assertEquals(1,java.util.Collections.frequency(actual,"f"));
+        }
+        try(var db=migrator()) {
+            assertEquals("1",scalar(db,"SELECT count(*) FROM tt.audit_event WHERE correlation_id=? AND event_type='IAM_ACCOUNT_ACTIVATED'",correlation));
+        }
+    }
+
+    @Test
+    void iamLifecycleIsolationAndRollback() throws SQLException {
+        try(var db=migrator()) {
+            db.setAutoCommit(false);
+            UUID org=UUID.fromString(scalar(db,"INSERT INTO tt.organization(name,status) VALUES ('IAM fixture','ACTIVE') RETURNING id"));
+            UUID foreign=UUID.fromString(scalar(db,"INSERT INTO tt.organization(name,status) VALUES ('Other IAM fixture','ACTIVE') RETURNING id"));
+            UUID admin=UUID.fromString(scalar(db,"INSERT INTO tt.app_user(organization_id,email,status) VALUES (?,?,'ACTIVE') RETURNING id",org,UUID.randomUUID()+"@example.invalid"));
+            UUID victim=UUID.fromString(scalar(db,"INSERT INTO tt.app_user(organization_id,email,status) VALUES (?,?,'ACTIVE') RETURNING id",foreign,UUID.randomUUID()+"@example.invalid"));
+            UUID factor=UUID.randomUUID(), correlation=UUID.randomUUID();
+            execute(db,"INSERT INTO tt.role_assignment VALUES (?,?,'ADMINISTRATEUR')",org,admin);
+            execute(db,"INSERT INTO tt.totp_factor(user_id,factor_id,ciphertext,last_step) VALUES (?,?,?,1)",admin,factor,new byte[48]);
+            UUID ordinary=UUID.fromString(scalar(db,"INSERT INTO tt.app_user(organization_id,email,status) VALUES (?,?,'ACTIVE') RETURNING id",org,UUID.randomUUID()+"@example.invalid"));
+            execute(db,"INSERT INTO tt.role_assignment VALUES (?,?,'DESTINATAIRE')",org,ordinary);
+            String operation="SELECT tt.iam_admin(?,?,?,clock_timestamp()-interval '1 second',?,?,?, ?,?,?)";
+            assertEquals("f",scalar(db,operation,admin,org,factor,"revoke",victim,null,null,null,correlation));
+            assertEquals("f",scalar(db,operation,admin,org,factor,"grant",admin,null,"AUDITEUR",null,correlation));
+            assertEquals("t",scalar(db,operation,admin,org,factor,"grant",ordinary,null,"ENQUETEUR",null,correlation));
+            assertEquals("f",scalar(db,"SELECT tt.iam_session_current(?,clock_timestamp()-interval '1 minute')",ordinary));
+            assertEquals("t",scalar(db,operation,admin,org,factor,"suspend",ordinary,null,null,null,correlation));
+            assertEquals("f",scalar(db,"SELECT tt.iam_session_current(?,clock_timestamp())",ordinary));
+            String address=UUID.randomUUID()+"@example.invalid";
+            byte[] digest=new byte[32]; new java.security.SecureRandom().nextBytes(digest);
+            assertEquals("t",scalar(db,operation,admin,org,factor,"invite",null,address,"DESTINATAIRE",digest,correlation));
+            assertEquals("t",scalar(db,"SELECT tt.iam_ticket_ready('invite',?)",digest));
+            var save=db.setSavepoint();
+            execute(db,"UPDATE tt.iam_ticket SET expires_at=clock_timestamp() WHERE digest=?",digest);
+            assertEquals("f",scalar(db,"SELECT tt.iam_redeem('invite',?,?,?,?)",digest,new byte[16],new byte[32],correlation));
+            db.rollback(save);
+            String redeem="SELECT tt.iam_redeem('invite',?,?,?,?)";
+            assertEquals("t",scalar(db,redeem,digest,new byte[16],new byte[32],correlation));
+            assertEquals("f",scalar(db,redeem,digest,new byte[16],new byte[32],correlation));
+            assertEquals("f",scalar(db,"SELECT tt.iam_session_current(id,'2000-01-01') FROM tt.app_user WHERE email=?",address));
+            db.rollback(save);
+            assertEquals("t",scalar(db,"SELECT tt.iam_ticket_ready('invite',?)",digest));
+            assertEquals("0",scalar(db,"SELECT count(*) FROM tt.audit_event WHERE correlation_id=? AND event_type='IAM_ACCOUNT_ACTIVATED'",correlation));
+            UUID datasetCorrelation=UUID.randomUUID();
+            expectSqlState(db,"23514","SELECT tt.append_audit_event(?,NULL,'DATASET_UNKNOWN',?,NULL)",org,datasetCorrelation);
+            for(String kind : java.util.List.of("DATASET_PROTECTED","DATASET_PROTECTION_REFUSED"))
+                execute(db,"SELECT tt.append_audit_event(?,NULL,?,?,NULL)",org,kind,datasetCorrelation);
+            try(var q=db.prepareStatement("""
+                    SELECT e.event_type,e.previous_hash,e.event_hash,
+                           (SELECT prior.event_hash FROM tt.audit_event prior WHERE prior.sequence_no=e.sequence_no-1) AS prior_hash
+                    FROM tt.audit_event e WHERE e.correlation_id=? ORDER BY e.sequence_no
+                    """)) {
+                q.setObject(1,datasetCorrelation);
+                try(var r=q.executeQuery()) {
+                    assertTrue(r.next()); assertArrayEquals(r.getBytes("prior_hash"),r.getBytes("previous_hash"));
+                    assertEquals("DATASET_PROTECTED",r.getString("event_type"));
+                    assertTrue(r.next()); assertArrayEquals(r.getBytes("prior_hash"),r.getBytes("previous_hash"));
+                    assertEquals("DATASET_PROTECTION_REFUSED",r.getString("event_type")); assertFalse(r.next());
+                }
+            }
+            db.rollback();
+        }
+    }
+
+    @Test
+    void passwordResetIsAtomicSingleUseAndConcurrent() throws Exception {
+        UUID org,user,correlation=UUID.randomUUID();
+        UUID staleInteraction=UUID.randomUUID(),issuedInteraction=UUID.randomUUID(),staleCode=UUID.randomUUID();
+        byte[] staleBinding=new byte[32],issuedBinding=new byte[32],staleCodeHash=new byte[32];
+        byte[] digest=new byte[32],expiredDigest=new byte[32],oldSalt=new byte[16],oldVerifier=new byte[32],newSalt=new byte[16],newVerifier=new byte[32];
+        var random=new java.security.SecureRandom();
+        for(byte[] value:java.util.List.of(staleBinding,issuedBinding,staleCodeHash,digest,expiredDigest,oldSalt,oldVerifier,newSalt,newVerifier)) random.nextBytes(value);
+        try(var db=migrator()) {
+            org=UUID.fromString(scalar(db,"INSERT INTO tt.organization(name,status) VALUES ('Reset fixture','ACTIVE') RETURNING id"));
+            user=UUID.fromString(scalar(db,"INSERT INTO tt.app_user(organization_id,email,status) VALUES (?,?,'ACTIVE') RETURNING id",
+                    org,UUID.randomUUID()+"@example.invalid"));
+            execute(db,"INSERT INTO tt.password_credential(user_id,salt,verifier) VALUES (?,?,?)",user,oldSalt,oldVerifier);
+            String interaction="""
+                    INSERT INTO tt.oauth_interaction(id,browser_hash,client_id,redirect_uri,challenge,state,scope,phase,
+                        created_at,expires_at,subject,organization_id,authenticated_at)
+                    SELECT ?,?,'tupletrace-pwa','https://client.example.invalid/oauth/callback',repeat('A',43),?,
+                           'profile',?,t,t+interval '5 minutes',?,?,t+interval '1 second'
+                    FROM (SELECT clock_timestamp()-interval '1 minute' AS t) stamp
+                    """;
+            execute(db,interaction,staleInteraction,staleBinding,UUID.randomUUID().toString(),"AUTHENTICATED",user,org);
+            execute(db,interaction,issuedInteraction,issuedBinding,UUID.randomUUID().toString(),"ISSUED",user,org);
+            execute(db,"""
+                    INSERT INTO tt.oauth_code(id,interaction_id,code_hash,issued_at,expires_at)
+                    SELECT ?,?,?,t,t+interval '60 seconds' FROM (SELECT clock_timestamp() AS t) stamp
+                    """,staleCode,issuedInteraction,staleCodeHash);
+            execute(db,"INSERT INTO tt.iam_ticket(subject,org,purpose,digest,expires_at) VALUES (?,?,'reset',?,clock_timestamp()+interval '5 minutes')",
+                    user,org,digest);
+            execute(db,"INSERT INTO tt.iam_ticket(subject,org,purpose,digest,expires_at) VALUES (?,?,'reset',?,clock_timestamp()-interval '1 second')",
+                    user,org,expiredDigest);
+        }
+        try(var db=application()) {
+            assertEquals("f",scalar(db,"SELECT tt.iam_redeem('reset',?,?,?,?)",expiredDigest,newSalt,newVerifier,correlation));
+        }
+        try(var db=application()) {
+            db.setAutoCommit(false);
+            assertEquals("t",scalar(db,"SELECT tt.iam_redeem('reset',?,?,?,?)",digest,newSalt,newVerifier,correlation));
+            db.rollback();
+        }
+        try(var db=migrator()) {
+            assertEquals("1",scalar(db,"SELECT count(*) FROM tt.iam_ticket WHERE digest=?",digest));
+            assertEquals("0",scalar(db,"SELECT count(*) FROM tt.audit_event WHERE correlation_id=? AND event_type='IAM_PASSWORD_RESET'",correlation));
+            assertEquals("f",scalar(db,"SELECT sessions_revoked_at IS NOT NULL FROM tt.app_user WHERE id=?",user));
+        }
+
+        var barrier=new java.util.concurrent.CyclicBarrier(2);
+        try(var workers=java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<String> reset=()->{
+                try(var db=application()) {
+                    db.setAutoCommit(false);
+                    execute(db,"SET LOCAL statement_timeout='5s'");
+                    barrier.await(5,java.util.concurrent.TimeUnit.SECONDS);
+                    String result=scalar(db,"SELECT tt.iam_redeem('reset',?,?,?,?)",digest,newSalt,newVerifier,correlation);
+                    db.commit();
+                    return result;
+                }
+            };
+            var first=workers.submit(reset); var second=workers.submit(reset);
+            var results=java.util.List.of(first.get(12,java.util.concurrent.TimeUnit.SECONDS),
+                    second.get(12,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(1,java.util.Collections.frequency(results,"t"));
+            assertEquals(1,java.util.Collections.frequency(results,"f"));
+        }
+        try(var db=migrator()) {
+            assertEquals("0",scalar(db,"SELECT count(*) FROM tt.iam_ticket WHERE digest=?",digest));
+            assertEquals("t",scalar(db,"SELECT sessions_revoked_at IS NOT NULL FROM tt.app_user WHERE id=?",user));
+            assertEquals("1",scalar(db,"SELECT count(*) FROM tt.audit_event WHERE correlation_id=? AND event_type='IAM_PASSWORD_RESET'",correlation));
+            assertEquals("1",scalar(db,"SELECT count(*) FROM tt.password_credential WHERE user_id=? AND salt=? AND verifier=?",user,newSalt,newVerifier));
+            assertEquals("f",scalar(db,"SELECT tt.iam_session_current(?,clock_timestamp()-interval '1 minute')",user));
+            assertEquals("f",scalar(db,"SELECT current_grant FROM tt.iam_code_evidence(?)",staleCode));
+            assertEquals("f",scalar(db,"SELECT tt.oauth_issue(?,?,?)",staleInteraction,staleBinding,new byte[32]));
+            assertEquals("0",scalar(db,"SELECT count(*) FROM tt.oauth_code WHERE interaction_id=?",staleInteraction));
+        }
+    }
+
+    @Test
+    void recoveryRotationAndConsumptionAreAtomicAndConcurrent() throws Exception {
+        UUID org,user,factor=UUID.randomUUID(),correlation=UUID.randomUUID();
+        byte[] oldDigest=new byte[32]; new java.security.SecureRandom().nextBytes(oldDigest);
+        try(var db=migrator()) {
+            org=UUID.fromString(scalar(db,"INSERT INTO tt.organization(name,status) VALUES ('Recovery fixture','ACTIVE') RETURNING id"));
+            user=UUID.fromString(scalar(db,"INSERT INTO tt.app_user(organization_id,email,status) VALUES (?,?,'ACTIVE') RETURNING id",
+                    org,UUID.randomUUID()+"@example.invalid"));
+            execute(db,"INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'DESTINATAIRE')",org,user);
+            execute(db,"INSERT INTO tt.totp_factor(user_id,factor_id,ciphertext,last_step) VALUES (?,?,?,1)",user,factor,new byte[48]);
+            execute(db,"INSERT INTO tt.iam_ticket(subject,org,purpose,digest,expires_at,factor) VALUES (?,?,'recovery',?,clock_timestamp()+interval '90 days',?)",
+                    user,org,oldDigest,factor);
+        }
+        byte[][] firstSet=recoveryDigests(),secondSet=recoveryDigests();
+        byte[] expiredRecovery=new byte[32]; new java.security.SecureRandom().nextBytes(expiredRecovery);
+        try(var db=migrator()) {
+            execute(db,"INSERT INTO tt.iam_ticket(subject,org,purpose,digest,expires_at,factor) VALUES (?,?,'recovery',?,clock_timestamp()-interval '1 second',?)",
+                    user,org,expiredRecovery,factor);
+        }
+        try(var db=application()) {
+            assertEquals(null,scalar(db,"SELECT tt.iam_recover(?,?,?,?)",user,org,expiredRecovery,correlation));
+        }
+        try(var db=application()) {
+            db.setAutoCommit(false);
+            assertTrue(rotateRecovery(db,user,org,factor,firstSet,correlation));
+            db.rollback();
+        }
+        try(var db=migrator()) {
+            assertEquals("1",scalar(db,"SELECT count(*) FROM tt.iam_ticket WHERE digest=?",oldDigest));
+            assertEquals("0",scalar(db,"SELECT count(*) FROM tt.audit_event WHERE correlation_id=? AND event_type='IAM_RECOVERY_RENEWED'",correlation));
+        }
+        try(var db=application()) {
+            db.setAutoCommit(false);
+            assertTrue(rotateRecovery(db,user,org,factor,firstSet,correlation));
+            db.commit();
+        }
+        try(var db=migrator()) {
+            assertEquals("0",scalar(db,"SELECT count(*) FROM tt.iam_ticket WHERE digest=?",oldDigest));
+            assertEquals("8",scalar(db,"SELECT count(*) FROM tt.iam_ticket WHERE subject=? AND purpose='recovery'",user));
+        }
+
+        try(var db=application()) {
+            db.setAutoCommit(false);
+            assertNotNull(scalar(db,"SELECT tt.iam_recover(?,?,?,?)",user,org,firstSet[0],correlation));
+            db.rollback();
+        }
+        try(var db=migrator()) { assertEquals("1",scalar(db,"SELECT count(*) FROM tt.iam_ticket WHERE digest=?",firstSet[0])); }
+
+        var barrier=new java.util.concurrent.CyclicBarrier(2);
+        try(var workers=java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<String> consume=()->{
+                try(var db=application()) {
+                    db.setAutoCommit(false);
+                    execute(db,"SET LOCAL statement_timeout='5s'");
+                    barrier.await(5,java.util.concurrent.TimeUnit.SECONDS);
+                    String result=scalar(db,"SELECT tt.iam_recover(?,?,?,?)",user,org,firstSet[0],correlation);
+                    db.commit();
+                    return result;
+                }
+            };
+            var first=workers.submit(consume); var second=workers.submit(consume);
+            var results=java.util.Arrays.asList(first.get(12,java.util.concurrent.TimeUnit.SECONDS),
+                    second.get(12,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(1,results.stream().filter(java.util.Objects::nonNull).count());
+            assertEquals(1,java.util.Collections.frequency(results,null));
+        }
+        try(var db=migrator()) {
+            assertEquals("0",scalar(db,"SELECT count(*) FROM tt.iam_ticket WHERE digest=?",firstSet[0]));
+            assertEquals("1",scalar(db,"SELECT count(*) FROM tt.audit_event WHERE correlation_id=? AND event_type='IAM_RECOVERY_CONSUMED'",correlation));
+        }
+
+        try(var db=application()) {
+            db.setAutoCommit(false);
+            assertTrue(rotateRecovery(db,user,org,factor,secondSet,correlation));
+            db.rollback();
+        }
+        try(var db=migrator()) {
+            assertEquals("7",scalar(db,"SELECT count(*) FROM tt.iam_ticket WHERE subject=? AND purpose='recovery'",user));
+            assertEquals("0",scalar(db,"SELECT count(*) FROM tt.iam_ticket WHERE digest=?",secondSet[0]));
+        }
+    }
+
+    private static byte[][] recoveryDigests() {
+        var values=new byte[8][32]; var random=new java.security.SecureRandom();
+        for(byte[] value:values) random.nextBytes(value);
+        return values;
+    }
+
+    private static boolean rotateRecovery(Connection db,UUID user,UUID org,UUID factor,byte[][] digests,UUID correlation)
+            throws SQLException {
+        var array=db.createArrayOf("bytea",digests);
+        try(var q=db.prepareStatement("SELECT tt.iam_recovery_rotate(?,?,?,clock_timestamp(),?,?)")) {
+            q.setObject(1,user); q.setObject(2,org); q.setObject(3,factor); q.setArray(4,array); q.setObject(5,correlation);
+            try(var r=q.executeQuery()) { assertTrue(r.next()); return r.getBoolean(1); }
+        } finally { array.free(); }
     }
 
     @Test
@@ -127,6 +385,14 @@ class PostgresIT {
         try (var db = application()) {
             db.setAutoCommit(false);
             assertEquals("tt_app", scalar(db, "SELECT current_user"));
+            assertEquals("f",scalar(db,"SELECT has_table_privilege('tt_app','tt.iam_ticket','SELECT,INSERT,UPDATE,DELETE')"));
+            for(String signature:new String[]{"tt.iam_admit_reset(inet)","tt.iam_ticket_ready(text,bytea)","tt.oauth_issue(uuid,bytea,bytea)",
+                    "tt.iam_redeem(text,bytea,bytea,bytea,uuid)","tt.iam_recovery_rotate(uuid,uuid,uuid,timestamptz,bytea[],uuid)",
+                    "tt.iam_recover(uuid,uuid,bytea,uuid)"}) {
+                assertEquals("t",scalar(db,"SELECT has_function_privilege('tt_app',?,'EXECUTE')",signature),signature);
+                assertEquals("f",scalar(db,"SELECT has_function_privilege('public',?,'EXECUTE')",signature),signature);
+            }
+            assertEquals("f",scalar(db,"SELECT has_function_privilege('tt_app','tt.iam_strong(uuid,uuid,uuid,timestamptz)','EXECUTE')"));
             for (String table : new String[]{"organization", "app_user", "role_assignment", "signing_key_version", "revoked_access_token"}) {
                 scalar(db, "SELECT count(*) FROM tt." + table);
                 expectSqlState(db, "42501", "DELETE FROM tt." + table);
@@ -183,6 +449,39 @@ class PostgresIT {
             execute(db, "UPDATE tt.signing_key_version SET status='REVOKED' WHERE purpose='ACCESS_TOKEN'");
             execute(db, insert, 2, "access-v2");
             db.rollback();
+        }
+    }
+
+    @Test
+    void iamV13DefinersAndTicketPrivilegesAreRestricted() throws SQLException {
+        try(var db=migrator()) {
+            assertEquals("f",scalar(db,"SELECT has_table_privilege('tt_app','tt.iam_ticket','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')"));
+            assertEquals("f",scalar(db,"SELECT EXISTS(SELECT FROM information_schema.columns WHERE table_schema='tt' AND table_name='iam_ticket' AND column_name IN ('token','code','secret'))"));
+            for(String signature:java.util.List.of(
+                    "tt.iam_admit_reset(inet)","tt.iam_admit_redeem(inet)","tt.iam_ticket_ready(text,bytea)","tt.oauth_issue(uuid,bytea,bytea)",
+                    "tt.iam_mark_recovery(uuid,bytea)","tt.iam_code_evidence(uuid)",
+                    "tt.iam_admin(uuid,uuid,uuid,timestamptz,text,uuid,text,text,bytea,uuid)",
+                    "tt.iam_session_current(uuid,timestamptz)","tt.iam_reset_request(text,bytea,uuid)",
+                    "tt.iam_redeem(text,bytea,bytea,bytea,uuid)",
+                    "tt.iam_recovery_rotate(uuid,uuid,uuid,timestamptz,bytea[],uuid)","tt.iam_recover(uuid,uuid,bytea,uuid)")) {
+                try(var q=db.prepareStatement("""
+                        SELECT p.prosecdef, p.proconfig::text, pg_get_userbyid(p.proowner),
+                               NOT EXISTS(SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                                          WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+                        FROM pg_proc p WHERE p.oid=?::regprocedure
+                        """)) {
+                    q.setString(1,signature);
+                    try(var r=q.executeQuery()) {
+                        assertTrue(r.next(),signature);
+                        assertTrue(r.getBoolean(1),signature+" SECURITY DEFINER");
+                        assertEquals("t",scalar(db,"SELECT has_function_privilege('tt_app',?,'EXECUTE')",signature),signature+" tt_app execute");
+                        assertTrue(r.getString(2).contains("search_path=pg_catalog, pg_temp"),signature+" search_path");
+                        assertEquals("tt_migrator",r.getString(3),signature+" owner");
+                        assertTrue(r.getBoolean(4),signature+" PUBLIC EXECUTE must be denied");
+                        assertFalse(r.next());
+                    }
+                }
+            }
         }
     }
 

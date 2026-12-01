@@ -93,8 +93,10 @@ public final class AccessTokens {
             }
         }
         var identity = profile.verify(token, kid, keys.publicKey(kid), clock.instant());
-        try (var query = connection.prepareStatement("SELECT 1 FROM tt.revoked_access_token WHERE token_id=?")) {
+        try (var query = connection.prepareStatement("SELECT 1 FROM tt.revoked_access_token WHERE token_id=? UNION ALL SELECT 1 FROM tt.app_user WHERE id=? AND sessions_revoked_at>=?")) {
             query.setObject(1, identity.tokenId());
+            query.setObject(2, identity.subject());
+            query.setTimestamp(3, java.sql.Timestamp.from(identity.expiresAt().minus(TokenProfile.LIFETIME)));
             try (var rows = query.executeQuery()) {
                 if (rows.next()) throw TokenProfile.invalid();
             }
