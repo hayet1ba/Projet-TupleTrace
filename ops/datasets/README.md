@@ -10,9 +10,14 @@ Ce document décrit l'exploitation de l'import `POST /api/datasets`. Chaque jeu 
 | `TT_DATASET_KEYSTORE_PASSWORD` | Mot de passe de `datasets.p12`. Il est injecté par le gestionnaire de secrets, comme `TT_KEYSTORE_PASSWORD` pour `totp.p12`. Il est relu à chaque import et effacé de la mémoire après usage. |
 | `TT_DATASET_DIR` | Répertoire absolu des fichiers chiffrés `.ttseg`. |
 
-Ces trois valeurs ne vont **jamais** dans Git, dans le WAR ou dans une image. Le WAR exclut d'ailleurs déjà les fichiers `*.p12`.
+| `TT_MARKING_KEYSTORE_PASSWORD` | Mot de passe de `marking.p12` (même répertoire `TT_KEY_DIR`), demandé seulement par la protection `POST /api/datasets/{id}/protect`. Il est injecté et effacé de la même façon. |
 
-Si une variable manque, l'application démarre quand même. Seule la route d'import répond `503` jusqu'à ce que la configuration soit corrigée.
+Ces valeurs ne vont **jamais** dans Git, dans le WAR ou dans une image. Le WAR exclut d'ailleurs déjà les fichiers `*.p12`.
+
+Si une variable ou un magasin manque, l'application démarre quand même. Tout est chargé à la première utilisation, jamais au démarrage :
+- seule la route concernée répond `503` (import ou protection) jusqu'à ce que la configuration soit corrigée ;
+- les routes de lecture `GET /api/datasets` n'ont besoin que de la base ;
+- un jeu absent donne toujours `404`, même sans configuration de stockage.
 
 ## Créer la clé maîtresse (une fois)
 
@@ -49,11 +54,39 @@ Un fichier temporaire est créé avec les droits `rw-------` sous Linux. Il ne c
 
    Le re-chiffrement des anciens fichiers n'est pas encore outillé.
 
+## Clé de marquage (`marking.p12`)
+
+La protection marque les données avec une clé dérivée d'un secret d'exploitation. Ce secret vit dans un magasin **séparé** de `datasets.p12`, pour que les deux clés tournent indépendamment.
+
+```sh
+(umask 077; keytool -genseckey -alias tt-marking-v1 -keyalg AES -keysize 256 -storetype PKCS12 \
+  -keystore "$TT_KEY_DIR/marking.p12" -storepass:env TT_MARKING_KEYSTORE_PASSWORD)
+```
+
+- **Alias** : `tt-marking-v<n>`. La **version courante** est le plus grand `n` présent dans le magasin ; il n'y a pas de variable pour la fixer. Ce numéro est enregistré dans `tt.dataset_protection.marking_key_version`.
+- **Dérivation** : chaque protection utilise `HKDF-SHA256(secret_n, "TupleTrace marking master v1" ‖ 0x00 ‖ organisation ‖ jeu ‖ version source)`, chaque UUID sur 16 octets. La base contient tous ces éléments sauf le secret : la détection pourra redériver la même clé.
+- **Confidentialité** : ni le secret ni la clé dérivée ne vont en base, dans le journal ou dans une réponse.
+- **Droits et sauvegarde** : comme pour `datasets.p12` (`chmod 600`, sauvegarde séparée). **Sans ce secret, un filigrane existant ne peut plus être détecté.**
+
+### Rotation du secret de marquage
+
+1. Ajoutez `tt-marking-v2` dans le **même** `marking.p12`, avec la commande ci-dessus et le nouvel alias.
+2. Les nouvelles protections utilisent automatiquement la plus grande version.
+3. Gardez les anciennes versions **tant qu'une protection les référence**, sinon la détection de ces copies devient impossible :
+
+   ```sql
+   SELECT marking_key_version, count(*) FROM tt.dataset_protection GROUP BY 1 ORDER BY 1;
+   ```
+
+   Une protection n'est jamais refaite : retirer une ancienne version revient à renoncer à détecter les copies concernées.
+
 ## Limite de débit : une seule instance WildFly
 
-`ImportLimiter` garde ses compteurs **en mémoire** :
-- un seul import à la fois par organisation, sinon `429` ;
-- 4 imports à la fois sur le serveur, sinon `503`.
+`ImportLimiter` garde ses compteurs **en mémoire**. Il est partagé par l'import et la protection :
+- une seule opération lourde à la fois par organisation, sinon `429` ;
+- 4 opérations à la fois sur le serveur, sinon `503`.
+
+Une double protection reste impossible même avec plusieurs instances : la transition `IMPORTED → PROTECTED` verrouille la ligne du jeu en base, et la seconde protection obtient `409`.
 
 Cette limite suppose **une seule instance de WildFly**. Avec plusieurs instances derrière un répartiteur, chacune appliquerait ses propres compteurs. Une organisation pourrait alors lancer un import par instance. Il faudra alors un verrou partagé, par exemple un verrou consultatif PostgreSQL.
 

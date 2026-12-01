@@ -49,10 +49,31 @@ final class ImportFixtures {
 
     /** Crée (ou complète) TT_KEY_DIR/datasets.p12 avec des clés AES-256 tt-datasets-v<n>. */
     static DatasetKeys keys(Path directory, int... versions) throws Exception {
+        writeKeyStore(directory, DatasetKeys.FILE_NAME, DatasetKeys.ALIAS_PREFIX, versions);
+        return new DatasetKeys(directory, PASSWORD::clone);
+    }
+
+    /** Crée (ou complète) TT_KEY_DIR/marking.p12 avec des secrets AES-256 tt-marking-v<n>. */
+    static MarkingKeys markingKeys(Path directory, int... versions) throws Exception {
+        writeKeyStore(directory, MarkingKeys.FILE_NAME, MarkingKeys.ALIAS_PREFIX, versions);
+        return new MarkingKeys(directory, PASSWORD::clone);
+    }
+
+    /** Secret de marquage tel qu'il est dans le magasin de test (pour vérifier qu'il ne fuit nulle part). */
+    static javax.crypto.SecretKey markingSecret(Path directory, int version) throws Exception {
+        var store = KeyStore.getInstance("PKCS12");
+        try (var in = Files.newInputStream(directory.resolve(MarkingKeys.FILE_NAME))) {
+            store.load(in, PASSWORD);
+        }
+        return (javax.crypto.SecretKey) store.getKey(MarkingKeys.ALIAS_PREFIX + version, PASSWORD);
+    }
+
+    private static void writeKeyStore(Path directory, String fileName, String aliasPrefix, int... versions)
+            throws Exception {
         java.util.Objects.requireNonNull(directory,
                 "répertoire des clés null : un champ @TempDir lu dans @BeforeAll doit être static");
         var store = KeyStore.getInstance("PKCS12");
-        Path file = directory.resolve(DatasetKeys.FILE_NAME);
+        Path file = directory.resolve(fileName);
         if (Files.exists(file)) {
             try (var in = Files.newInputStream(file)) {
                 store.load(in, PASSWORD);
@@ -63,13 +84,12 @@ final class ImportFixtures {
         var generator = KeyGenerator.getInstance("AES");
         generator.init(256);
         for (int version : versions) {
-            store.setEntry(DatasetKeys.ALIAS_PREFIX + version, new KeyStore.SecretKeyEntry(generator.generateKey()),
+            store.setEntry(aliasPrefix + version, new KeyStore.SecretKeyEntry(generator.generateKey()),
                     new KeyStore.PasswordProtection(PASSWORD));
         }
         try (var out = Files.newOutputStream(file)) {
             store.store(out, PASSWORD);
         }
-        return new DatasetKeys(directory, PASSWORD::clone);
     }
 
     /** Une partie de formulaire : nom, nom de fichier (ou null), type (ou null), contenu. */
@@ -261,7 +281,8 @@ final class ImportFixtures {
 
     static List<Path> filesIn(Path directory) throws IOException {
         try (var files = Files.list(directory)) {
-            return files.filter(p -> !p.getFileName().toString().equals(DatasetKeys.FILE_NAME)).toList();
+            return files.filter(p -> !p.getFileName().toString().equals(DatasetKeys.FILE_NAME)
+                    && !p.getFileName().toString().equals(MarkingKeys.FILE_NAME)).toList();
         }
     }
 }

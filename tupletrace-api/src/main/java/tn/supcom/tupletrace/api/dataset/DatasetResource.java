@@ -10,9 +10,11 @@ import jakarta.inject.Inject;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.transaction.UserTransaction;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -26,9 +28,21 @@ import javax.sql.DataSource;
 import java.io.InputStream;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
- * {@code POST /api/datasets} : import d'un CSV (multipart : partie « config » puis partie « file »).
+ * Routes des jeux de données (contrats : docs/contrat-import-datasets.md et
+ * docs/contrat-protection-datasets.md) :
+ * <ul>
+ *   <li>{@code POST /api/datasets} : import d'un CSV (multipart : « config » puis « file »), scope
+ *       {@code datasets:import} ;</li>
+ *   <li>{@code GET /api/datasets} et {@code GET /api/datasets/{id}} : lecture, scope {@code datasets:read} ;</li>
+ *   <li>{@code POST /api/datasets/{id}/protect} : protection par filigrane, scope {@code datasets:protect}.</li>
+ * </ul>
+ * Le téléchargement n'existe pas : l'original ne sort jamais (SR-CON-02), et la copie protégée
+ * attend un scope dédié.
  *
  * <p>Contrôles d'accès, du plus extérieur au plus intérieur :
  * <ol>
@@ -53,11 +67,17 @@ import java.util.Map;
 @Path("/datasets")
 public class DatasetResource {
     static final String IMPORT_SCOPE = "datasets:import";
+    static final String READ_SCOPE = "datasets:read";
+    static final String PROTECT_SCOPE = "datasets:protect";
     static final String RETRY_AFTER_SECONDS = "30";
+    private static final Pattern CANONICAL_UUID =
+            Pattern.compile("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
+    private static final System.Logger LOG = System.getLogger(DatasetResource.class.getName());
 
     @Resource UserTransaction transaction;
     @Resource(lookup = "java:/jdbc/TupleTraceDS") DataSource database;
     @Inject DatasetImportConfiguration imports;
+    private final DatasetQueries queries = new DatasetQueries();
 
     @POST
     @RolesAllowed("PROPRIETAIRE")
@@ -83,16 +103,135 @@ public class DatasetResource {
         }
     }
 
+    /**
+     * {@code GET /api/datasets} : les jeux de l'organisation (scope {@code datasets:read}).
+     * Aucun paramètre accepté ; chaque élément vaut {@code {id, name, version, rows, status}}.
+     */
+    @GET
+    @RolesAllowed("PROPRIETAIRE")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response list(@Context HttpServletRequest request) {
+        var who = identity(request);
+        if (!mayUse(who, READ_SCOPE)) {
+            return Response.status(Response.Status.FORBIDDEN).build();
+        }
+        if (request.getQueryString() != null) {
+            return refusal(400);
+        }
+        try {
+            return ok(200, queries.list(transactions(), who.organization()));
+        } catch (Exception unavailable) {
+            LOG.log(System.Logger.Level.WARNING, "Liste des jeux indisponible ({0}, correlation {1})",
+                    unavailable.getClass().getSimpleName(), RequestCorrelation.current(request));
+            return refusal(503);
+        }
+    }
+
+    /**
+     * {@code GET /api/datasets/{id}} : un jeu de l'organisation, avec sa protection éventuelle (scope
+     * {@code datasets:read}). Inexistant ou d'une autre organisation : 404 dans les deux cas.
+     */
+    @GET
+    @Path("{id}")
+    @RolesAllowed("PROPRIETAIRE")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response item(@Context HttpServletRequest request, @PathParam("id") String id) {
+        var who = identity(request);
+        if (!mayUse(who, READ_SCOPE)) {
+            return Response.status(Response.Status.FORBIDDEN).build();
+        }
+        if (request.getQueryString() != null) {
+            return refusal(400);
+        }
+        var datasetId = datasetId(id);
+        if (datasetId.isEmpty()) {
+            return refusal(404);
+        }
+        try {
+            return queries.item(transactions(), who.organization(), datasetId.get())
+                    .map(body -> ok(200, body)).orElseGet(() -> refusal(404));
+        } catch (Exception unavailable) {
+            LOG.log(System.Logger.Level.WARNING, "Lecture d''un jeu indisponible ({0}, correlation {1})",
+                    unavailable.getClass().getSimpleName(), RequestCorrelation.current(request));
+            return refusal(503);
+        }
+    }
+
+    /**
+     * {@code POST /api/datasets/{id}/protect} : protège la version ORIGINAL du jeu (scope
+     * {@code datasets:protect}). Corps facultatif : vide, ou JSON {@code {"gamma": n}}. Pas de
+     * {@code @Consumes} : un corps vide sans Content-Type est accepté, le service contrôle le type.
+     */
+    @POST
+    @Path("{id}/protect")
+    @RolesAllowed("PROPRIETAIRE")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response protect(@Context HttpServletRequest request, @PathParam("id") String id,
+                            @HeaderParam(HttpHeaders.CONTENT_TYPE) String contentType, InputStream body) {
+        var who = identity(request);
+        if (!mayUse(who, PROTECT_SCOPE)) {
+            return Response.status(Response.Status.FORBIDDEN).build();
+        }
+        if (request.getQueryString() != null) {
+            return refusal(400);
+        }
+        var datasetId = datasetId(id);
+        if (datasetId.isEmpty()) {
+            return refusal(404);
+        }
+        var service = new DatasetProtectionService(new ProtectionLedger.Jdbc(), imports.limiter(),
+                imports::protectionStorage);
+        try {
+            var result = service.protect(transactions(), who, RequestCorrelation.current(request),
+                    datasetId.get(), contentType, body);
+            return ok(201, DatasetQueries.itemJson(result.summary(),
+                    DatasetQueries.protectionJson(result.gamma(), result.quality())));
+        } catch (DatasetProtectionException refused) {
+            return refusal(refused.reason().status());
+        }
+    }
+
+    private static AccessTokens.Identity identity(HttpServletRequest request) {
+        return (AccessTokens.Identity) request.getAttribute(AccessTokens.Identity.class.getName());
+    }
+
+    private BusinessTransactions transactions() {
+        return new JtaBusinessTransactions(transaction, database);
+    }
+
+    /** Corps JSON écrit par {@link JsonText}, jamais mis en cache. */
+    private static Response ok(int status, Object body) {
+        return Response.status(status).header("Cache-Control", "no-store").type(MediaType.APPLICATION_JSON_TYPE)
+                .entity(JsonText.write(body)).build();
+    }
+
+    /** UUID canonique seulement (AccountAuthentication l'exige déjà) ; sinon vide, soit 404. */
+    static Optional<UUID> datasetId(String id) {
+        if (id == null || !CANONICAL_UUID.matcher(id).matches()) {
+            return Optional.empty();
+        }
+        return Optional.of(UUID.fromString(id));
+    }
+
     /** Défense en profondeur : identité posée par AccountAuthentication, organisation et scope d'import. */
     static boolean mayImport(AccessTokens.Identity who) {
+        return mayUse(who, IMPORT_SCOPE);
+    }
+
+    /** Identité complète et scope exactement égal à celui de la route. */
+    static boolean mayUse(AccessTokens.Identity who, String scope) {
         return who != null && who.organization() != null && who.subject() != null
-                && IMPORT_SCOPE.equals(who.oauthScope());
+                && scope.equals(who.oauthScope());
     }
 
     /** Réponse d'erreur : seulement le code (et Retry-After pour 429/503), le corps vient de ProblemResponses. */
     static Response refusal(DatasetImportException.Reason reason) {
-        var response = Response.status(reason.status()).header("Cache-Control", "no-store");
-        if (reason.status() == 429 || reason.status() == 503) {
+        return refusal(reason.status());
+    }
+
+    static Response refusal(int status) {
+        var response = Response.status(status).header("Cache-Control", "no-store");
+        if (status == 429 || status == 503) {
             response.header("Retry-After", RETRY_AFTER_SECONDS);
         }
         return response.build();

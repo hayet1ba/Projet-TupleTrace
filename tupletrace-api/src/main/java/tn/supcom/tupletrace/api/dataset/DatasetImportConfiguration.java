@@ -15,8 +15,13 @@ import java.util.function.Function;
  *   <li>{@code TT_KEY_DIR} : répertoire des magasins de clés (contient {@code datasets.p12}) ;</li>
  *   <li>{@code TT_DATASET_KEYSTORE_PASSWORD} : mot de passe de {@code datasets.p12}, lu à chaque
  *       usage comme {@code TT_KEYSTORE_PASSWORD} pour {@code totp.p12} ;</li>
- *   <li>{@code TT_DATASET_DIR} : répertoire des fichiers chiffrés {@code .ttseg}.</li>
+ *   <li>{@code TT_DATASET_DIR} : répertoire des fichiers chiffrés {@code .ttseg} ;</li>
+ *   <li>{@code TT_MARKING_KEYSTORE_PASSWORD} : mot de passe de {@code marking.p12} (même
+ *       répertoire), demandé seulement par la protection.</li>
  * </ul>
+ *
+ * <p>Le stockage de la protection est construit de la même façon, à la première protection ;
+ * le magasin de marquage n'est ouvert qu'au moment de marquer.
  *
  * <p>Un seul limiteur pour toute l'application (portée application) : voir {@link ImportLimiter}.
  */
@@ -26,6 +31,7 @@ public class DatasetImportConfiguration {
 
     private final ImportLimiter limiter = new ImportLimiter(MAX_CONCURRENT_IMPORTS);
     private DatasetImportService service;
+    private ProtectionStorage protection;
 
     public synchronized DatasetImportService service() {
         if (service == null) {
@@ -41,6 +47,34 @@ public class DatasetImportConfiguration {
         var keys = new DatasetKeys(keyDirectory,
                 () -> required(environment, "TT_DATASET_KEYSTORE_PASSWORD").toCharArray());
         return new DatasetImportService(new SegmentedAeadStore(datasetDirectory, keys), limiter);
+    }
+
+    /** Limiteur partagé : import et protection comptent ensemble (1 par organisation, 4 au total). */
+    ImportLimiter limiter() {
+        return limiter;
+    }
+
+    /**
+     * Stockage de la protection, construit au premier appel (pas au démarrage). Une variable
+     * manquante lève DatasetImportException(UNAVAILABLE), soit 503 sur /protect seulement.
+     */
+    synchronized ProtectionStorage protectionStorage() {
+        if (protection == null) {
+            protection = buildProtection(System::getenv);
+        }
+        return protection;
+    }
+
+    static ProtectionStorage buildProtection(Function<String, String> environment) {
+        Path keyDirectory = directory(environment, "TT_KEY_DIR");
+        Path datasetDirectory = directory(environment, "TT_DATASET_DIR");
+        required(environment, "TT_DATASET_KEYSTORE_PASSWORD");
+        required(environment, "TT_MARKING_KEYSTORE_PASSWORD");
+        var keys = new DatasetKeys(keyDirectory,
+                () -> required(environment, "TT_DATASET_KEYSTORE_PASSWORD").toCharArray());
+        var marking = new MarkingKeys(keyDirectory,
+                () -> required(environment, "TT_MARKING_KEYSTORE_PASSWORD").toCharArray());
+        return ProtectionStorage.of(new SegmentedAeadStore(datasetDirectory, keys), marking);
     }
 
     private static Path directory(Function<String, String> environment, String name) {

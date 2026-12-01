@@ -60,27 +60,32 @@ final class ImportConfigParser {
     record ImportConfig(CsvFormat format, DatasetSchemaDefinition definition) {
         /** Le même schéma, pour le moteur qim, rattaché au jeu {@code datasetId}. */
         DatasetSchema qimSchema(UUID datasetId) {
-            var attributes = new ArrayList<Attribute>();
             try {
-                for (var column : definition.attributes()) {
-                    attributes.add(new Attribute(column.attributeId(), column.name(), qimType(column),
-                            Role.valueOf(column.role().name()), column.tolerance(), column.step()));
-                }
-                return new DatasetSchema(datasetId, definition.schemaVersion(), attributes);
+                return toQimSchema(definition, datasetId);
             } catch (SchemaException refused) {
                 throw new DatasetImportException(Reason.INVALID_SCHEMA, "qim : " + refused.code(), refused);
             }
         }
+    }
 
-        private static AttributeType qimType(DatasetAttribute column) {
-            return switch (column.type()) {
-                case INTEGER -> new AttributeType.IntegerType();
-                case DECIMAL -> new AttributeType.DecimalType(column.precision(), column.scale());
-                case TEXT -> new AttributeType.TextType();
-                case DATE -> new AttributeType.DateType();
-                case CATEGORY -> new AttributeType.CategoryType();
-            };
+    /** Schéma enregistré (domain) converti pour le moteur qim, rattaché au jeu {@code datasetId}. */
+    static DatasetSchema toQimSchema(DatasetSchemaDefinition definition, UUID datasetId) {
+        var attributes = new ArrayList<Attribute>();
+        for (var column : definition.attributes()) {
+            attributes.add(new Attribute(column.attributeId(), column.name(), qimType(column),
+                    Role.valueOf(column.role().name()), column.tolerance(), column.step()));
         }
+        return new DatasetSchema(datasetId, definition.schemaVersion(), attributes);
+    }
+
+    private static AttributeType qimType(DatasetAttribute column) {
+        return switch (column.type()) {
+            case INTEGER -> new AttributeType.IntegerType();
+            case DECIMAL -> new AttributeType.DecimalType(column.precision(), column.scale());
+            case TEXT -> new AttributeType.TextType();
+            case DATE -> new AttributeType.DateType();
+            case CATEGORY -> new AttributeType.CategoryType();
+        };
     }
 
     private ImportConfigParser() {}
