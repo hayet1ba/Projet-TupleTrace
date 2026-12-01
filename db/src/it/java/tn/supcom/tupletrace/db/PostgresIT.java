@@ -477,7 +477,7 @@ class PostgresIT {
                         assertEquals("t",scalar(db,"SELECT has_function_privilege('tt_app',?,'EXECUTE')",signature),signature+" tt_app execute");
                         assertTrue(r.getString(2).contains("search_path=pg_catalog, pg_temp"),signature+" search_path");
                         assertEquals("tt_migrator",r.getString(3),signature+" owner");
-                        assertFalse(r.getBoolean(4),signature+" PUBLIC EXECUTE");
+                        assertTrue(r.getBoolean(4),signature+" PUBLIC EXECUTE must be denied");
                         assertFalse(r.next());
                     }
                 }
