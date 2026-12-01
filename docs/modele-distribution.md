@@ -53,17 +53,19 @@ Aucune sous-clé n'est stockée (SR-CON-05). Une copie conserve tout ce qu'il fa
 - `recipient_id` ;
 - `marking_key_version` et `scheme_version`.
 
-## Lacune temporaire : le registre signé
+## Registre signé (comblé par V16)
 
-Le CdC demande qu'une distribution ne passe à `VALIDATED` **qu'après signature du registre de distribution** (SR-INT-05, SR-NRP-04, cahier conceptuel §4, F3). Ce registre viendra dans une migration ultérieure, V16 ou plus ; V15 est réservée au vocabulaire d'audit.
+Le CdC demande qu'une distribution ne passe à `VALIDATED` **qu'après signature du registre de distribution** (SR-INT-05, SR-NRP-04, cahier conceptuel §4, F3). V14 seule n'exigeait qu'une copie par destinataire prévu.
 
-Jusque-là, `VALIDATED` exige seulement une copie par destinataire prévu. La migration du registre remplacera `tt.check_distribution_publishable(uuid)` par `CREATE OR REPLACE FUNCTION`, pour exiger aussi l'entrée de registre signée. Les déclencheurs n'ont pas besoin d'être recréés.
+**Depuis V16** (voir [registre-et-telechargements.md](registre-et-telechargements.md)), `CREATE OR REPLACE` a renforcé deux contrôles :
+- `tt.check_distribution_publishable(uuid)` exige en plus, pour chaque copie, une entrée de registre `COPY_ISSUED` **signée**, dont l'instantané correspond toujours à la copie ;
+- `tt.guard_distribution_update()` exige, avant `VALIDATED → REVOKED`, une entrée `DISTRIBUTION_REVOKED` **signée**.
 
-**Tant que cette migration n'existe pas, aucun service ne doit rendre une copie téléchargeable.**
+Les déclencheurs n'ont pas été recréés.
 
 ## Limites connues
 
 - **Destinataires externes** : un destinataire est un compte de l'organisation propriétaire. Les partenaires appartenant à une autre organisation inscrite sont hors périmètre.
-- **Téléchargement** : les liens de téléchargement (jeton haché, expiration de 24 h, usages restants) et le décompte des téléchargements par rapport au quota viendront avec le service de téléchargement.
+- **Téléchargement** : les liens (jeton haché, expiration de 24 h, usages bornés) et le journal des téléchargements, avec le quota contrôlé par comptage, sont dans V16. Voir [registre-et-telechargements.md](registre-et-telechargements.md).
 - **Audit** : V14 ne modifie aucune contrainte d'audit. Les noms d'événements de distribution et leur contrainte éventuelle relèvent de l'IAM (V15).
 - **Unicité des fichiers** : `storage_ref` est unique dans chaque table, mais pas entre `dataset_version` et `distribution_copy`. Les noms sont des UUID aléatoires, et ce risque est accepté.

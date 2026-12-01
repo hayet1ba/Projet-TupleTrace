@@ -63,6 +63,7 @@ class PostgresV14DistributionIT {
     /** Profil destinataire ACTIVE de chaque compte destA, créé une fois pour la classe. */
     private final List<UUID> profileA = new ArrayList<>();
     private UUID profileB;
+    private UUID registryKeyA;
 
     private static String required(String name) {
         var value = System.getenv(name);
@@ -112,6 +113,23 @@ class PostgresV14DistributionIT {
         var failure = assertThrows(SQLException.class, () -> execute(connection, sql, values), sql);
         connection.rollback(savepoint);
         assertEquals(state, failure.getSQLState(), sql + " " + Arrays.toString(values) + " : " + failure.getMessage());
+    }
+
+    /**
+     * TRUNCATE d'une table référencée par une clé étrangère : PostgreSQL le refuse lui-même (0A000) avant
+     * d'exécuter notre déclencheur d'ajout seul (55000). Les deux codes protègent la table ; on vérifie en
+     * plus qu'elle contenait des lignes et qu'elle les contient toujours.
+     */
+    private static void expectTruncateRefused(Connection connection, String sql, String table) throws SQLException {
+        String count = "SELECT count(*) FROM " + table; // noms de tables constants du test
+        long before = Long.parseLong(scalar(connection, count));
+        assertTrue(before > 0, table + " doit contenir des lignes pour que le test ait un sens");
+        var savepoint = connection.setSavepoint();
+        var failure = assertThrows(SQLException.class, () -> execute(connection, sql), sql);
+        connection.rollback(savepoint);
+        assertTrue(List.of("55000", "0A000").contains(failure.getSQLState()),
+                sql + " : SQLSTATE " + failure.getSQLState() + " : " + failure.getMessage());
+        assertEquals(before, Long.parseLong(scalar(connection, count)), table + " a gardé ses lignes");
     }
 
     private static byte[] randomBytes(int length) {
@@ -196,11 +214,30 @@ class PostgresV14DistributionIT {
                 dataset.protectedVersion(), 100L, randomBytes(32), UUID.randomUUID() + ".ttseg", 1, 1, 1, 2};
     }
 
-    private static UUID copy(Connection db, UUID organization, UUID distribution, UUID recipient, Protected dataset)
+    /** Copie, puis (depuis V16) son entrée de registre signée, sans laquelle VALIDATED est refusé. */
+    private UUID copy(Connection db, UUID organization, UUID distribution, UUID recipient, Protected dataset)
             throws SQLException {
         var values = copyValues(organization, distribution, recipient, dataset);
         execute(db, COPY, values);
+        register(db, organization, (UUID) values[0]);
         return (UUID) values[0];
+    }
+
+    private static final String SIGN = "INSERT INTO tt.registry_signature(organization_id,sequence_no,key_id,signature)"
+            + " VALUES (?,?,?,?)";
+
+    /** V16 : entrée COPY_ISSUED écrite par la base, signée (signature factice : la base n'en vérifie que la clé). */
+    private void register(Connection db, UUID organization, UUID copy) throws SQLException {
+        long entry = Long.parseLong(scalar(db, "SELECT sequence_no FROM tt.append_registry_copy(?,?,?)",
+                organization, copy, managerA));
+        execute(db, SIGN, organization, entry, registryKeyA, randomBytes(64));
+    }
+
+    /** V16 : entrée DISTRIBUTION_REVOKED signée, exigée avant VALIDATED -> REVOKED. */
+    private void recordRevocation(Connection db, UUID distribution, UUID owner) throws SQLException {
+        long entry = Long.parseLong(scalar(db, "SELECT sequence_no FROM tt.append_registry_revocation(?,?,?)",
+                orgA, distribution, owner));
+        execute(db, SIGN, orgA, entry, registryKeyA, randomBytes(64));
     }
 
     private static Object[] with(Object[] values, int index, Object value) {
@@ -231,6 +268,10 @@ class PostgresV14DistributionIT {
             managerB = user(db, orgB, "ACTIVE", "GESTIONNAIRE");
             ownerB = user(db, orgB, "ACTIVE", "PROPRIETAIRE");
             destB = user(db, orgB, "ACTIVE", "DESTINATAIRE");
+            // Depuis V16 : clé REGISTRY active, pour signer les entrées de registre des copies.
+            registryKeyA = UUID.fromString(scalar(db, "INSERT INTO tt.signing_key_version"
+                    + "(organization_id,purpose,version,store_alias,status) VALUES (?, 'REGISTRY', 1, ?, 'ACTIVE')"
+                    + " RETURNING key_id", orgA, "registry-" + UUID.randomUUID()));
             db.commit();
         }
         try (var db = application()) {
@@ -270,6 +311,7 @@ class PostgresV14DistributionIT {
             execute(db, PLAN, orgA, dist, profileA.get(0), 3);
             copy = copyValues(orgA, dist, profileA.get(0), dataset);
             execute(db, COPY, copy);
+            register(db, orgA, (UUID) copy[0]);
             execute(db, VALIDATE, ownerA, dist);
             db.commit();
         }
@@ -416,6 +458,7 @@ class PostgresV14DistributionIT {
             expectSqlState(db, "23514", CANCEL, "CANCELLED", managerA, dist);               // VALIDATED -> FAILED
             expectSqlState(db, "42501", REVOKE, managerA, dist);                            // révocation : propriétaire
             expectSqlState(db, "42501", REVOKE, null, dist);
+            recordRevocation(db, dist, ownerA);
             execute(db, REVOKE, ownerA, dist);
             assertEquals("t", scalar(db, "SELECT ended_at IS NOT NULL FROM tt.distribution WHERE id = ?", dist));
             expectSqlState(db, "23514", "UPDATE tt.distribution SET state = 'VALIDATED' WHERE id = ?", dist);
@@ -580,15 +623,19 @@ class PostgresV14DistributionIT {
             db.setAutoCommit(false);
             for (var sql : List.of(
                     "UPDATE tt.distribution_copy SET recipient_id = recipient_id", "DELETE FROM tt.distribution_copy",
-                    "TRUNCATE tt.distribution_copy", "UPDATE tt.distribution_recipient SET quota = 10",
+                    "UPDATE tt.distribution_recipient SET quota = 10",
                     "DELETE FROM tt.distribution_recipient", "DELETE FROM tt.distribution", "DELETE FROM tt.recipient")) {
                 expectSqlState(db, "55000", sql);
             }
-            // Tables référencées : TRUNCATE ... CASCADE atteint les déclencheurs d'ajout seul.
-            for (var table : List.of("tt.distribution_recipient", "tt.distribution", "tt.recipient")) {
-                var savepoint = db.setSavepoint();
-                assertThrows(SQLException.class, () -> execute(db, "TRUNCATE " + table + " CASCADE"), table);
-                db.rollback(savepoint);
+            // Toutes ces tables sont référencées par une clé étrangère (distribution_copy l'est depuis V16, par
+            // registry_entry et download_link) : un TRUNCATE simple est refusé par PostgreSQL (0A000) avant
+            // notre déclencheur (55000). Les deux codes protègent ; les lignes doivent rester.
+            for (var table : List.of("tt.distribution_copy", "tt.distribution_recipient", "tt.distribution", "tt.recipient")) {
+                expectTruncateRefused(db, "TRUNCATE " + table, table);
+            }
+            // TRUNCATE ... CASCADE atteint les déclencheurs d'ajout seul.
+            for (var table : List.of("tt.distribution_copy", "tt.distribution_recipient", "tt.distribution", "tt.recipient")) {
+                expectTruncateRefused(db, "TRUNCATE " + table + " CASCADE", table);
             }
             db.rollback();
         }
