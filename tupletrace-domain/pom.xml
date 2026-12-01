@@ -10,4 +10,18 @@
   </parent>
   <artifactId>tupletrace-domain</artifactId>
   <packaging>jar</packaging>
+
+  <!-- Le module reste en Java pur : aucune dépendance de compilation, seulement les outils de test. -->
+  <dependencies>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.tngtech.archunit</groupId>
+      <artifactId>archunit</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
 </project>
