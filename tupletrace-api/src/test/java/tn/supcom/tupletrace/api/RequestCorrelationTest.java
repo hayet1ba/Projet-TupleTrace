@@ -147,6 +147,9 @@ class RequestCorrelationTest {
         var response = stub(HttpServletResponse.class, (p, method, args) -> {
             switch (method.getName()) {
                 case "setHeader" -> headers.put((String) args[0], (String) args[1]);
+                case "getHeader" -> { return headers.get(args[0]); }
+                case "getWriter" -> { return new java.io.PrintWriter(java.io.Writer.nullWriter()); }
+                case "setContentType" -> headers.put("Content-Type",(String) args[0]);
                 case "setStatus" -> statuses.add((Integer) args[0]);
                 default -> throw new AssertionError(method);
             }
@@ -159,10 +162,14 @@ class RequestCorrelationTest {
         var external = UUID.randomUUID().toString();
         var request = request(Map.of("X-Correlation-ID", external, "X-Request-ID", "x".repeat(8192),
                 "traceparent", "untrusted\r\nvalue"));
-        var auth = new AccountAuthentication();
+        List<UUID> denials = new ArrayList<>();
+        var auth = new AccountAuthentication() {
+            @Override void auditAnonymousDenial(UUID correlation) { denials.add(correlation); }
+        };
         assertEquals(AuthenticationStatus.SEND_FAILURE, auth.validateRequest(request, response, protectedRoute));
         var id = headers.get(RequestCorrelation.HEADER);
         assertEquals(RequestCorrelation.current(request).toString(), id);
+        assertEquals(List.of(UUID.fromString(id)), denials);
         assertNotEquals(external, id);
         assertEquals(List.of(401), statuses);
         assertEquals("no-store", headers.get("Cache-Control"));

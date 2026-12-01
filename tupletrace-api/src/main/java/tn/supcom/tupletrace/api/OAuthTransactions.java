@@ -56,6 +56,7 @@ public class OAuthTransactions {
                     revoke.setObject(1, replay.codeId());
                     revoke.execute();
                 }
+                AuditTrail.write(db, null, null, AuditTrail.ProtocolEvent.OAUTH_CODE_REUSED, replay.codeId(), correlation);
                 return null; // Commit the revocation before sending invalid_grant.
             }
             String value = tokens.issueOAuth(db, grant.subject(), grant.organization(), grant.proof(), grant.scope());

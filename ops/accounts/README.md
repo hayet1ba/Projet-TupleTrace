@@ -48,7 +48,7 @@ Appliquer les migrations jusqu'à V8, déployer le pilote JDBC et configurer la 
 
 ## Autorisations et journal IAM
 
-Pour un compte authentifié, une organisation étrangère ou inconnue donne la même réponse 404 vide, y compris si le rôle AUDITEUR manque. Pour sa propre organisation, l'EJB vérifie AUDITEUR et renvoie 403 si ce rôle manque. La déconnexion et le retrait du facteur utilisent exclusivement le compte, le jeton et le facteur de l'identité vérifiée.
+Pour un compte authentifié, une organisation étrangère ou inconnue donne le même statut 404 et les mêmes champs Problem Details génériques (avec une corrélation propre à chaque requête), y compris si le rôle AUDITEUR manque. Pour sa propre organisation, l'EJB vérifie AUDITEUR et renvoie 403 si ce rôle manque. La déconnexion et le retrait du facteur utilisent exclusivement le compte, le jeton et le facteur de l'identité vérifiée.
 
 Les refus d'autorisation REST des comptes authentifiés, les refus de périmètre, la déconnexion et la révocation du facteur alimentent le journal chaîné. L'en-tête `X-Correlation-ID` permet de retrouver l'événement. Pour les deux mutations, le changement et l'écriture d'audit sont validés dans la même transaction. V8 vérifie l'organisation de l'acteur à l'ajout de l'événement. Un transfert ultérieur du compte conserve cet historique.
 

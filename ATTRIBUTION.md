@@ -66,6 +66,18 @@ Lors de la revue finale du bloc OAuth 2B–2D, Codex a comparé le patch initial
 
 Les 52 tests ciblés ont réussi. La qualification Maven complète du 30 novembre 2026 a ensuite exécuté 224 tests (168 QIM, 35 sécurité, 21 API), avec zéro échec, erreur ou test ignoré. Les sept sources d’intégration du profil postgres-it ont compilé. Les assertions sur les transactions réelles, les privilèges effectifs et le parcours HTTPS dans les deux profils restent à valider sur PostgreSQL et WildFly en CI.
 
+### 3.4. Bloc B — audit et intégrité
+
+Cheima, avec l’assistance de Codex, a préparé les événements IAM/OAuth, les réponses Problem Details, la consultation par organisation, la vérification de chaîne, les checkpoints Ed25519 et les contrôles PostgreSQL de quota et de purge. Le contrat HTTP et le mode opératoire figurent dans ops/audit/README.md.
+
+Qualification locale sur bea9d4d : clean verify a exécuté 227 tests (168 QIM, 35 sécurité, 24 API), sans échec, erreur ou test ignoré. Les sept sources postgres-it et l’outil AuditCheckpoint ont compilé. Les scénarios PostgreSQL/WildFly restent à exécuter après intégration de la migration. V10__datasets.sql est déjà publiée dans main. La coordination de la prochaine version avec Yosr, la garde des clés et la conservation indépendante des reçus nécessitent une validation humaine.
+
+Après synchronisation sur 0ec6c7e, Codex a intégré V11, les scopes datasets et les événements d’import, la fixture PROPRIETAIRE avec TOTP et le contrôle exact du POST /api/datasets. Les GET restent fermés en attente de Yosr. La qualification complète a exécuté 240 tests (12 domaine, 168 QIM, 35 sécurité, 25 API), tous réussis. Les huit sources postgres-it ont compilé ; PostgreSQL et WildFly restent à qualifier en CI.
+
+La vérification après git fetch origin confirme que la PR #18 (881f3da, fusion 0ec6c7e) livre la persistance datasets. Aucun gestionnaire REST datasets ne figure dans origin/main. Les deux lectures proposées restent fermées ; le POST dispose de ses contrôles en prévision du service métier. La qualification répétée sur cette référence a confirmé les 240 tests et la compilation des huit sources postgres-it.
+
+Revue ciblée sur 0ec6c7e : Codex a préparé le parcours HTTPS PROPRIETAIRE avec le scope datasets:import, les refus, le rollback du compteur TOTP en cas d’échec de l’audit et les contrôles d’export, reprise, rotation et troncature des checkpoints. Les fixtures conservent les événements de promotion et l’organisation référencée. Les 14 tests ciblés ont réussi ; les huit sources postgres-it et les deux classes du contrôle opérateur ont compilé. Les scénarios PostgreSQL et WildFly sont à exécuter en CI.
+
 ## 4. Signatures des membres
 
 En inscrivant nos noms ci-dessous dans le commit de validation, nous signons électroniquement ce document et nous engageons sur l'exactitude des informations fournies.

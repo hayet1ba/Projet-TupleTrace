@@ -36,7 +36,26 @@ class OAuthBoundaryTest {
         assertTrue(LoginResource.legacyEnabled("isolated-development","::1","::1"));
     }
 
+    @Test void datasetImportRequiresExactMethodPathScopeAndOwner() {
+        String path = "/api/datasets";
+        assertTrue(AccountAuthentication.scopeAllows("datasets:import","POST",path));
+        for (String method : java.util.List.of("GET","PUT","PATCH","DELETE","HEAD"))
+            assertFalse(AccountAuthentication.scopeAllows("datasets:import",method,path));
+        for (String suffix : java.util.List.of("/","/import","/123",";x","/../datasets"))
+            assertFalse(AccountAuthentication.scopeAllows("datasets:import","POST",path+suffix));
+        assertFalse(AccountAuthentication.scopeAllows("datasets:read","GET",path));
+        assertFalse(AccountAuthentication.scopeAllows("datasets:read","GET",path+"/123"));
+        assertFalse(AccountAuthentication.scopeAllows("datasets:read","POST",path));
+        assertFalse(AccountAuthentication.scopeAllows(null,"POST",path));
+        assertTrue(AccountAuthentication.datasetRoleAllows(path,java.util.Set.of("PROPRIETAIRE")));
+        assertFalse(AccountAuthentication.datasetRoleAllows(path,java.util.Set.of("AUDITEUR","ADMINISTRATEUR")));
+    }
+
     @Test void scopeLimitsTheResourceServerBeforeRoleChecks() {
+        assertTrue(AccountAuthentication.scopeAllows("audit:read","GET","/api/audit"));
+        assertFalse(AccountAuthentication.scopeAllows("profile","GET","/api/audit"));
+        assertFalse(AccountAuthentication.scopeAllows(null,"GET","/api/audit"));
+        assertFalse(AccountAuthentication.scopeAllows("audit:read","GET","/api/auth/me"));
         assertTrue(AccountAuthentication.scopeAllows("profile","GET","/api/auth/me"));
         assertFalse(AccountAuthentication.scopeAllows("","GET","/api/auth/me"));
         assertTrue(AccountAuthentication.scopeAllows("","POST","/api/auth/logout"));

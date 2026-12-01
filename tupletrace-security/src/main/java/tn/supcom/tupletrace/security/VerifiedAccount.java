@@ -15,7 +15,10 @@ public final class VerifiedAccount {
     }
     public static final class Refusal extends Exception {
         private final int status;
-        private Refusal(int status) { this.status = status; }
+        private final boolean factorRejected;
+        private Refusal(int status) { this(status, false); }
+        private Refusal(int status, boolean factorRejected) { this.status = status; this.factorRejected = factorRejected; }
+        public boolean factorRejected() { return factorRejected; }
         public int status() { return status; }
     }
     private final PasswordAccounts.Result password;
@@ -46,8 +49,8 @@ public final class VerifiedAccount {
         TotpFactor.Proof factor = null;
         if (member.requiresFactor() || otp != null) {
             if (otp == null) throw new Refusal(202);
-            factor = TotpFactor.verify(database, result.userId(), member.organization(), otp);
-            if (factor == null) throw new Refusal(401);
+            factor = TotpFactor.verify(database, result.userId(), member.organization(), otp, correlation);
+            if (factor == null) throw new Refusal(401,true);
         }
         return new VerifiedAccount(result, member.organization(), factor);
     }

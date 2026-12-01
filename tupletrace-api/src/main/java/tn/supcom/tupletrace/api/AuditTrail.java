@@ -13,7 +13,7 @@ public final class AuditTrail {
 
     /** Names are persisted verbatim and participate in the event hash. */
     public enum Event {
-        OAUTH_TOKEN_ISSUED,
+        DATASET_IMPORTED, DATASET_IMPORT_REJECTED, OAUTH_TOKEN_ISSUED,
         IAM_LOGOUT, IAM_FACTOR_REVOKED, IAM_AUTHORIZATION_DENIED, IAM_ORGANIZATION_NOT_FOUND,
         ISSUANCE_SUCCEEDED, ISSUANCE_FAILED, DOWNLOAD_SUCCEEDED, DOWNLOAD_FAILED,
         VERIFICATION_SUCCEEDED, VERIFICATION_FAILED, ACCESS_DENIED
@@ -33,10 +33,23 @@ public final class AuditTrail {
         Objects.requireNonNull(identity.subject(), "subject");
         Objects.requireNonNull(event, "event");
         Objects.requireNonNull(correlation, "correlation");
+        write(connection, identity.organization(), identity.subject(), event.name(), target, correlation);
+    }
+
+    enum ProtocolEvent { IAM_ACCESS_REFUSED, AUTHENTICATION_SUCCEEDED, MFA_REFUSED, AUTHENTICATION_REFUSED, MFA_REQUIRED,
+        OAUTH_AUTHORIZATION_GRANTED, OAUTH_AUTHORIZATION_DENIED, OAUTH_CODE_REUSED, OAUTH_EXCHANGE_REFUSED }
+
+    static void write(Connection connection, UUID organization, UUID actor, ProtocolEvent event,
+                      UUID target, UUID correlation) throws SQLException {
+        write(connection, organization, actor, event.name(), target, correlation);
+    }
+
+    private static void write(Connection connection, UUID organization, UUID actor, String kind,
+                              UUID target, UUID correlation) throws SQLException {
         try (var statement = connection.prepareStatement("SELECT tt.append_audit_event(?,?,?,?,?)")) {
-            statement.setObject(1, identity.organization());
-            statement.setObject(2, identity.subject());
-            statement.setString(3, event.name());
+            statement.setObject(1, organization);
+            statement.setObject(2, actor);
+            statement.setString(3, kind);
             statement.setObject(4, correlation);
             statement.setObject(5, target);
             statement.execute();

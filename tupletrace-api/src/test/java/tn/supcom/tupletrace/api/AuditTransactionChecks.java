@@ -50,6 +50,28 @@ public final class AuditTransactionChecks {
             AuditTrail.append(app, identity, AuditTrail.Event.ISSUANCE_FAILED, cancelled, retry);
             app.commit();
         }
+        try {
+            assertTrue(AuditChain.verify(reader).position() > 0);
+        } catch (java.security.GeneralSecurityException invalid) {
+            throw new AssertionError("Invalid committed audit chain", invalid);
+        }
+        // Rollback-only tampering on a fixture guarded by database name and owner.
+        try (var fixture = DriverManager.getConnection(url,"tt_migrator",System.getenv("TT_MIGRATION_PASSWORD"));
+             var stmt = fixture.createStatement()) {
+            fixture.setAutoCommit(false);
+            try (var guard = stmt.executeQuery("SELECT current_database()='tupletrace_test' AND current_user='tt_migrator'")) {
+                assertTrue(guard.next() && guard.getBoolean(1));
+            }
+            try {
+                stmt.execute("ALTER TABLE tt.audit_event DISABLE TRIGGER audit_append_only");
+                var point = fixture.setSavepoint();
+                stmt.executeUpdate("UPDATE tt.audit_event SET event_type='FIXTURE_CHANGED' WHERE sequence_no=(SELECT min(sequence_no) FROM tt.audit_event)");
+                assertThrows(java.security.SignatureException.class, () -> AuditChain.verify(fixture));
+                fixture.rollback(point);
+                stmt.executeUpdate("DELETE FROM tt.audit_event WHERE sequence_no=(SELECT min(sequence_no) FROM tt.audit_event)");
+                assertThrows(java.security.SignatureException.class, () -> AuditChain.verify(fixture));
+            } finally { fixture.rollback(); }
+        }
         assertFalse(revoked(reader, cancelled));
         checkEvents(reader, identity, retry, cancelled, EnumSet.of(AuditTrail.Event.ISSUANCE_FAILED));
     }
