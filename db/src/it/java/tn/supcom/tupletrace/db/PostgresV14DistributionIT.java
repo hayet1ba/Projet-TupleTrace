@@ -115,6 +115,23 @@ class PostgresV14DistributionIT {
         assertEquals(state, failure.getSQLState(), sql + " " + Arrays.toString(values) + " : " + failure.getMessage());
     }
 
+    /**
+     * TRUNCATE d'une table référencée par une clé étrangère : PostgreSQL le refuse lui-même (0A000) avant
+     * d'exécuter notre déclencheur d'ajout seul (55000). Les deux codes protègent la table ; on vérifie en
+     * plus qu'elle contenait des lignes et qu'elle les contient toujours.
+     */
+    private static void expectTruncateRefused(Connection connection, String sql, String table) throws SQLException {
+        String count = "SELECT count(*) FROM " + table; // noms de tables constants du test
+        long before = Long.parseLong(scalar(connection, count));
+        assertTrue(before > 0, table + " doit contenir des lignes pour que le test ait un sens");
+        var savepoint = connection.setSavepoint();
+        var failure = assertThrows(SQLException.class, () -> execute(connection, sql), sql);
+        connection.rollback(savepoint);
+        assertTrue(List.of("55000", "0A000").contains(failure.getSQLState()),
+                sql + " : SQLSTATE " + failure.getSQLState() + " : " + failure.getMessage());
+        assertEquals(before, Long.parseLong(scalar(connection, count)), table + " a gardé ses lignes");
+    }
+
     private static byte[] randomBytes(int length) {
         var bytes = new byte[length];
         new SecureRandom().nextBytes(bytes);
@@ -606,15 +623,19 @@ class PostgresV14DistributionIT {
             db.setAutoCommit(false);
             for (var sql : List.of(
                     "UPDATE tt.distribution_copy SET recipient_id = recipient_id", "DELETE FROM tt.distribution_copy",
-                    "TRUNCATE tt.distribution_copy", "UPDATE tt.distribution_recipient SET quota = 10",
+                    "UPDATE tt.distribution_recipient SET quota = 10",
                     "DELETE FROM tt.distribution_recipient", "DELETE FROM tt.distribution", "DELETE FROM tt.recipient")) {
                 expectSqlState(db, "55000", sql);
             }
-            // Tables référencées : TRUNCATE ... CASCADE atteint les déclencheurs d'ajout seul.
-            for (var table : List.of("tt.distribution_recipient", "tt.distribution", "tt.recipient")) {
-                var savepoint = db.setSavepoint();
-                assertThrows(SQLException.class, () -> execute(db, "TRUNCATE " + table + " CASCADE"), table);
-                db.rollback(savepoint);
+            // Toutes ces tables sont référencées par une clé étrangère (distribution_copy l'est depuis V16, par
+            // registry_entry et download_link) : un TRUNCATE simple est refusé par PostgreSQL (0A000) avant
+            // notre déclencheur (55000). Les deux codes protègent ; les lignes doivent rester.
+            for (var table : List.of("tt.distribution_copy", "tt.distribution_recipient", "tt.distribution", "tt.recipient")) {
+                expectTruncateRefused(db, "TRUNCATE " + table, table);
+            }
+            // TRUNCATE ... CASCADE atteint les déclencheurs d'ajout seul.
+            for (var table : List.of("tt.distribution_copy", "tt.distribution_recipient", "tt.distribution", "tt.recipient")) {
+                expectTruncateRefused(db, "TRUNCATE " + table + " CASCADE", table);
             }
             db.rollback();
         }
