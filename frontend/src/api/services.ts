@@ -1,11 +1,13 @@
 // Une seule couche d'accès : mocks si VITE_USE_MOCKS=true, vraies routes du recueil (§3) sinon.
+import { buildImportConfig } from '../lib/importConfig';
 import type { Account, AuditEvent, ColumnConfig, Dataset, Distribution, InvestigationResult, MyCopy } from './types';
 import { api, apiBlob } from './client';
 import { MOCK_DATASETS, USE_MOCKS } from '../mocks/data';
 import type { CsvDraft } from '../lib/csv';
 
 const ok = <T,>(v: T) => Promise.resolve(structuredClone(v));
-let datasets: Dataset[] = [...MOCK_DATASETS];
+// Hors mode simulé, aucune donnée de démonstration ne doit subsister dans le build (voir scripts/check-pwa.mjs --no-mocks).
+let datasets: Dataset[] = USE_MOCKS ? [...MOCK_DATASETS] : [];
 let distributions: Distribution[] = [];
 let seq = 100;
 
@@ -20,8 +22,9 @@ export async function createDataset(draft: CsvDraft, pk: string, columns: Column
     return ok(d);
   }
   const fd = new FormData();
+  // Contrat : `config` AVANT `file` (le serveur lit la config en premier).
+  fd.append('config', JSON.stringify(buildImportConfig(draft, pk, columns)));
   fd.append('file', draft.file);
-  fd.append('config', JSON.stringify({ pk, columns }));
   return api('/datasets', { method: 'POST', body: fd });
 }
 

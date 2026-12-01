@@ -8,7 +8,9 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check:pwa": "node scripts/check-pwa.mjs",
+    "dev:https": "vite --config vite.config.https.ts"
   },
   "dependencies": {
     "react": "^19.3.1",

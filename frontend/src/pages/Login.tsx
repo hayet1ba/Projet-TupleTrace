@@ -1,18 +1,15 @@
 import { useState, type FormEvent } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
-import { ApiError, errorMessage } from '../api/client';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { errorMessage } from '../api/client';
 import type { Role } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import { ROLE_LABELS } from '../auth/roles';
 import { USE_MOCK_AUTH } from '../mocks/data';
 
 export default function Login() {
-  const { user, login, notice } = useAuth();
+  const { user, loginMock, startLogin, notice } = useAuth();
   const nav = useNavigate();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [otp, setOtp] = useState('');
-  const [needOtp, setNeedOtp] = useState(false);
+  const loc = useLocation();
   const [mockRole, setMockRole] = useState<Role>('owner');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -22,21 +19,13 @@ export default function Login() {
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!USE_MOCK_AUTH && (!email.includes('@') || password === '')) {
-      setError('Saisissez votre adresse e-mail et votre mot de passe.');
-      return;
-    }
+    if (USE_MOCK_AUTH) { loginMock(mockRole); nav('/', { replace: true }); return; }
     setBusy(true);
     try {
-      const out = await login({ email, password, otp: needOtp ? otp : undefined, mockRole });
-      if (out === 'otp_required') setNeedOtp(true);
-      else nav('/', { replace: true });
+      // Redirection vers le serveur d'autorisation : identifiants, MFA et consentement s'y saisissent, pas ici.
+      await startLogin(['profile'], (loc.state as { from?: string } | null)?.from);
     } catch (err) {
-      // Réponse uniforme du serveur : on ne dit jamais quel champ est faux.
-      if (err instanceof ApiError && err.kind === 'unauthenticated') setError('Identifiants incorrects, code invalide ou compte indisponible.');
-      else if (err instanceof ApiError && err.kind === 'rate_limited') setError('Trop de tentatives ou service saturé. Réessayez plus tard.');
-      else setError(errorMessage(err));
-    } finally {
+      setError(errorMessage(err));
       setBusy(false);
     }
   }
@@ -62,23 +51,10 @@ export default function Login() {
             </label>
           </>
         ) : (
-          <>
-            <label>Adresse e-mail
-              <input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required readOnly={needOtp} />
-            </label>
-            <label>Mot de passe
-              <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required readOnly={needOtp} />
-            </label>
-            {needOtp && (
-              <label>Code TOTP (6 chiffres)
-                <input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={otp} onChange={(e) => setOtp(e.target.value)} autoFocus required />
-              </label>
-            )}
-            {/* TODO : widget ALTCHA (aucun endpoint de défi côté backend pour l'instant). */}
-          </>
+          <p>Vous serez redirigé vers le serveur d’authentification sécurisé de TupleTrace pour saisir vos identifiants et votre code MFA.</p>
         )}
         {error && <p className="error" role="alert">{error}</p>}
-        <button type="submit" disabled={busy}>{busy ? 'Connexion…' : needOtp ? 'Valider le code' : 'Se connecter'}</button>
+        <button type="submit" disabled={busy}>{busy ? 'Redirection…' : 'Se connecter'}</button>
       </form>
       </div>
     </main>

@@ -4,6 +4,7 @@ import RequireRole from './components/RequireRole';
 import Account from './pages/Account';
 import Admin from './pages/Admin';
 import Audit from './pages/Audit';
+import AuthCallback from './pages/AuthCallback';
 import Dashboard from './pages/Dashboard';
 import DatasetDetail from './pages/DatasetDetail';
 import Datasets from './pages/Datasets';
@@ -19,6 +20,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
+      <Route path="/auth/callback" element={<AuthCallback />} />
       <Route element={<RequireRole />}>
         <Route element={<Layout />}>
           <Route index element={<Dashboard />} />

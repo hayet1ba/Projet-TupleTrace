@@ -1,26 +1,39 @@
 # Contrat frontend / backend (état du dépôt de Cheima)
 
-## Déjà fourni par le backend et utilisé par le frontend
-| Route | Contrat | Utilisation |
+## Authentification : OAuth 2.0 Authorization Code + PKCE (S256), client public `tupletrace-pwa`
+| Étape | Route | Remarques |
 |---|---|---|
-| `POST /api/auth/login` | corps `{email, password, otp?}` ; 200 `{access_token, token_type}` ; 202 `{next:"totp"}` ; 401 uniforme ; 429 ; 503 | Page de connexion (2 temps si TOTP) |
-| `POST /api/auth/logout` | 204, jeton révoqué | Bouton « Se déconnecter » |
-| `POST /api/auth/factor/revoke` | 204 ; 403 si preuve TOTP > 5 min | Page « Mon compte » |
-| `GET /api/.well-known/jwks.json` | clés publiques Ed25519 | Non utilisé (le serveur vérifie les jetons) |
+| 1. Autorisation | navigation vers `GET /api/oauth/authorize?response_type=code&client_id&redirect_uri&state&code_challenge&code_challenge_method=S256&scope` | `redirect_uri` = `<origine>/auth/callback`, exactement présent dans `TT_OAUTH_CALLBACKS` |
+| 2. Interaction | `GET/POST /api/oauth/interaction` (303) | Formulaires de connexion, MFA et consentement **hébergés par le serveur** ; le mot de passe ne passe jamais par React |
+| 3. Callback | `/auth/callback?code&state` (page React) | `state` vérifié, verifier/state consommés, query retirée de l'URL |
+| 4. Jeton | `POST /api/oauth/token` (form-urlencoded : `grant_type, code, client_id, redirect_uri, code_verifier`) | 200 `{access_token, token_type:"Bearer", expires_in, scope?}` ; 400 `invalid_grant` ; pas de secret ni d'en-tête Authorization |
+| 5. Profil | `GET /api/auth/me` (scope `profile`) | `{id, org, roles[]}` |
+| Déconnexion | `POST /api/auth/logout` | 204, jeton révoqué |
+| Révocation MFA | `POST /api/auth/factor/revoke` (scope `mfa:revoke`) | 204 ; 403 si preuve > 5 min ou scope absent |
 
-Jeton : PASETO v4.public de 15 min, claims `sub, org, exp, auth_time, amr, factor_id`. Le frontend le garde en
-mémoire et n'en lit que `exp` et `auth_time` (sans vérifier la signature).
+Ré-authentification (action sensible) : nouvelle autorisation OAuth avec les scopes nécessaires, retour sur la même page.
+Jeton : PASETO v4.public de 15 min. Le frontend le garde en mémoire et n'en lit que `sub`, `exp` et `auth_time` (sans vérifier la signature).
+`POST /api/auth/login` (JSON) est l'ancien flux, conservé côté serveur en `isolated-development` jusqu'à la fusion de cette migration ; le frontend ne l'utilise plus.
+
+## Import CSV : `POST /api/datasets` (multipart : `config` PUIS `file`)
+Contrat de Yosr : `docs/contrat-import-datasets.md` (main, PR #20). `config` est construit par `src/lib/importConfig.ts` :
+`{"format":"COMMA_DOT","columns":[{"name":"record_id","type":"INTEGER","role":"CLE"},{"name":"sensor","type":"TEXT","role":"INTERDIT"},{"name":"temperature","type":"DECIMAL","role":"ELIGIBLE","precision":5,"scale":2,"tolerance":0.05}]}`
+- `format` : `COMMA_DOT` (« , » + décimales « . ») ou `SEMICOLON_COMMA` (« ; » + décimales « , »). Autres combinaisons (tabulation, « ; » avec « . ») refusées côté client.
+- Pas de `pk` (400 sinon) : la clé est la colonne de rôle `CLE`. Toutes les colonnes du CSV figurent dans `columns`, dans l'ordre de l'en-tête.
+- `role` : `CLE` (clé choisie), `ELIGIBLE` (colonne marquée, avec `tolerance`), `INTERDIT` (toutes les autres). `type` : `INTEGER`, `DECIMAL` (avec `precision`/`scale`) ou `TEXT` ; `DATE`/`CATEGORY` ne sont pas détectés.
+- `step` omis (résolution par défaut : 1 pour INTEGER, 10^-scale pour DECIMAL). Le client vérifie `tolerance` > 0 et ≥ résolution.
+- Types estimés sur les premiers 256 Kio ; le serveur revalide tout le fichier (422, fichier refusé en entier). Erreurs sans détail par colonne : seule la référence (traceId) est affichée. Limite : 50 Mio (Undertow `max-post-size` = 52,5 Mio, doit rester > limite serveur pour un 413 `problem+json`).
 
 ## Manquant côté backend (à demander à Cheima)
 | Besoin | Proposition |
 |---|---|
-| Rôles et nom de l'utilisateur | `GET /api/auth/me` -> `{displayName, roles:["PROPRIETAIRE", ...]}`. Sans lui, l'interface n'affiche que le tableau de bord et « Mon compte ». |
+| Nom affiché | `/api/auth/me` renvoie `{id, org, roles}` sans `displayName` : l'interface affiche « Utilisateur connecté ». Ajouter `displayName` ou l'e-mail ? |
 | Refresh du jeton | Aucun : après 15 min le frontend déconnecte. À confirmer. |
 | ALTCHA | Aucun endpoint de défi. |
-| Hachage SHA3-224 côté client | Non pris en charge : le backend attend `password` en clair sur HTTPS. |
+| Hachage SHA3-224 côté client | Impossible tel quel : le formulaire de connexion est rendu par le serveur (`OAuthServlet`), React ne voit pas le mot de passe. À trancher avec l'encadrant. |
 | Ressources métier | `/datasets`, `/distributions`, `/copies/mine`, `/investigations`, `/admin/accounts`, `/audit/events` : à définir. Les routes de `src/api/services.ts` sont des hypothèses. |
 
 ## Lancer avec le vrai login
-1. WildFly + PostgreSQL démarrés (README du dépôt), HTTPS sur `https://localhost:8443`.
-2. `.env.local` : `VITE_MOCK_AUTH=false` et `VITE_USE_MOCKS=true` (login réel, données métier simulées).
-3. `npm run dev` : le proxy `/api` envoie vers `https://localhost:8443`.
+Voir `docs/DEV-HTTPS.md` (hôte `dev.tuple-trace.me`, mkcert, `TT_OAUTH_CALLBACKS`).
+1. WildFly + PostgreSQL démarrés, HTTPS sur `https://dev.tuple-trace.me:8443`, build servi par WildFly (même origine que `/api`).
+2. `.env.local` : `VITE_MOCK_AUTH=false` et `VITE_USE_MOCKS=true` (OAuth réel, données métier simulées), puis `npm run build`.

@@ -1,34 +1,33 @@
-import { useState, type FormEvent } from 'react';
-import { ApiError, errorMessage } from '../api/client';
+import { useState } from 'react';
+import { useLocation } from 'react-router-dom';
+import { errorMessage } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
+import type { OAuthScope } from '../auth/pkce';
 
-/** Ré-authentification (mot de passe + TOTP) quand la dernière preuve date de plus de 5 min. */
-export default function StepUpForm({ onDone }: { onDone: () => void }) {
-  const { reauth } = useAuth();
-  const [password, setPassword] = useState('');
-  const [otp, setOtp] = useState('');
+/**
+ * Ré-authentification (mot de passe + MFA) quand la dernière preuve date de plus de 5 min ou qu'un scope manque.
+ * Les identifiants se saisissent sur le serveur d'autorisation (OAuth + PKCE), jamais dans React : on redirige,
+ * puis le serveur nous ramène sur cette même page. L'action sensible doit alors être relancée par la personne.
+ * `onDone` est conservé pour compatibilité avec les pages existantes mais n'est plus appelé (la page se recharge).
+ */
+export default function StepUpForm({ scopes = ['profile'] }: { scopes?: OAuthScope[]; onDone?: () => void }) {
+  const { startLogin } = useAuth();
+  const here = useLocation();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function submit(e: FormEvent) {
-    e.preventDefault();
+  async function go() {
     setBusy(true); setError(null);
-    try { await reauth(password, otp); onDone(); }
-    catch (err) { setError(err instanceof ApiError && err.kind === 'unauthenticated' ? 'Mot de passe ou code incorrect.' : errorMessage(err)); }
-    finally { setBusy(false); }
+    try { await startLogin(scopes, here.pathname); }
+    catch (err) { setError(errorMessage(err)); setBusy(false); }
   }
   return (
-    <form className="card" onSubmit={(e) => void submit(e)} aria-labelledby="su">
+    <section className="card" aria-labelledby="su">
       <h2 id="su">Confirmez votre identité</h2>
-      <p>Cette action est sensible : votre dernière vérification date de plus de 5 minutes.</p>
-      <label>Mot de passe
-        <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-      </label>
-      <label>Code TOTP (6 chiffres)
-        <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={otp} onChange={(e) => setOtp(e.target.value)} required />
-      </label>
+      <p>Cette action est sensible : votre dernière vérification date de plus de 5 minutes ou une autorisation supplémentaire est nécessaire.
+        Vous serez redirigé vers le serveur d’authentification, puis ramené ici pour relancer l’action.</p>
       {error && <p className="error" role="alert">{error}</p>}
-      <button type="submit" disabled={busy}>{busy ? 'Vérification…' : 'Confirmer'}</button>
-    </form>
+      <button type="button" disabled={busy} onClick={() => void go()}>{busy ? 'Redirection…' : 'Confirmer mon identité'}</button>
+    </section>
   );
 }
