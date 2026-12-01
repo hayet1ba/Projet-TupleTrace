@@ -49,6 +49,8 @@ final class ImportFixtures {
 
     /** Crée (ou complète) TT_KEY_DIR/datasets.p12 avec des clés AES-256 tt-datasets-v<n>. */
     static DatasetKeys keys(Path directory, int... versions) throws Exception {
+        java.util.Objects.requireNonNull(directory,
+                "répertoire des clés null : un champ @TempDir lu dans @BeforeAll doit être static");
         var store = KeyStore.getInstance("PKCS12");
         Path file = directory.resolve(DatasetKeys.FILE_NAME);
         if (Files.exists(file)) {

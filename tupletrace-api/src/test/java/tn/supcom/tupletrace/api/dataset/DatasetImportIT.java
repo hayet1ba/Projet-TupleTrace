@@ -38,7 +38,7 @@ import static tn.supcom.tupletrace.api.dataset.ImportFixtures.*;
  * transaction JDBC équivalente (une connexion, commit ou rollback).
  *
  * <p>Le schéma doit déjà être migré : dans le profil postgres-it, ce module dépend du module db,
- * qui passe donc avant lui et applique V1 à V12 (PostgresIT exige un schéma vide au départ).
+ * qui passe donc avant lui et applique toutes les migrations, V1 à V11 aujourd'hui (PostgresIT exige un schéma vide au départ).
  * Les organisations et comptes de test sont créés par tt_migrator ; l'audit est relu par lui.
  *
  * <p>Non couvert ici (il faudrait WildFly) : rôle insuffisant et scope insuffisant, refusés avant
@@ -52,8 +52,10 @@ class DatasetImportIT {
     private final DatasetRepository datasets = new DatasetRepository();
     private final DatasetVersionRepository versions = new DatasetVersionRepository();
 
-    @TempDir Path keyDir;
-    @TempDir Path dataDir;
+    // Statiques : JUnit ne remplit les champs @TempDir d'instance qu'avant chaque test (beforeEach),
+    // donc après @BeforeAll. Un champ statique est rempli avant @BeforeAll, une fois pour la classe.
+    @TempDir static Path keyDir;
+    @TempDir static Path dataDir;
 
     private SegmentedAeadStore store;
     private DatasetImportService service;
