@@ -311,7 +311,10 @@ public final class OAuthHttpsChecks {
                 .POST(HttpRequest.BodyPublishers.ofString(Json.createObjectBuilder().add("otp",totp).build().toString()))
                 .build();
         var rejectedRecovery=http.send(rejectedRecoveryEndpoint,HttpResponse.BodyHandlers.ofString());
-        assertEquals(403,rejectedRecovery.statusCode());
+        // Recovery evidence is not accepted for this endpoint.
+        assertEquals(401,rejectedRecovery.statusCode());
+        assertTrue(rejectedRecovery.headers().firstValue("WWW-Authenticate")
+                .orElseThrow().startsWith("Bearer"));
         assertEquals("no-store",rejectedRecovery.headers().firstValue("Cache-Control").orElse(""));
 
         var reuse=new OAuthHttpsChecks(db,http);
