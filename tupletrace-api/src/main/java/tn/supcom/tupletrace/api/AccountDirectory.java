@@ -3,6 +3,7 @@ package tn.supcom.tupletrace.api;
 import jakarta.annotation.Resource;
 import jakarta.enterprise.context.ApplicationScoped;
 import javax.sql.DataSource;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Set;
 import java.util.UUID;
@@ -26,7 +27,13 @@ public class AccountDirectory {
     }
 
     Membership active(UUID user) throws SQLException {
-        try (var con = database.getConnection(); var query = con.prepareStatement("""
+        try (var con = database.getConnection()) {
+            return active(con, user);
+        }
+    }
+
+    Membership active(Connection con, UUID user) throws SQLException {
+        try (var query = con.prepareStatement("""
                 SELECT o.id, o.name, roles.privileged, f.factor_id, f.active, roles.groups
                 FROM tt.app_user u JOIN tt.organization o ON o.id=u.organization_id
                 LEFT JOIN tt.totp_status f ON f.user_id=u.id

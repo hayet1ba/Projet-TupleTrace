@@ -144,9 +144,22 @@ public class OAuthServlet extends HttpServlet {
             try {
                 var account = VerifiedAccount.verify(database, directory::loginMembership, email, password,
                         otp.isEmpty() ? null : otp, InetAddress.getByName(req.getRemoteAddr()), RequestCorrelation.current(req));
-                transactions.run(db -> { store.authenticate(db, handle, account);
+                var distribution = DistributionAccess.forScope(view.scope());
+                boolean allowed = transactions.run(db -> {
+                    store.authenticate(db, handle, account);
                     auditInteraction(db, handle, AuditTrail.ProtocolEvent.AUTHENTICATION_SUCCEEDED, correlation);
-                    return null; });
+                    if (distribution == null || distribution.canGrant(directory, db, account.subject(), account.organization())) {
+                        return true;
+                    }
+                    store.deny(db, handle);
+                    auditInteraction(db, handle, AuditTrail.ProtocolEvent.OAUTH_AUTHORIZATION_DENIED, correlation);
+                    return false;
+                });
+                if (!allowed) {
+                    cookie(res, "", 0);
+                    redirect(res, view.redirectUri() + "?error=access_denied&state=" + enc(view.state()));
+                    return;
+                }
             } catch (VerifiedAccount.Refusal refusal) {
                 transactions.run(db -> {
                     AuditTrail.write(db, null, null, refusal.status() == 202 ? AuditTrail.ProtocolEvent.MFA_REQUIRED
@@ -314,6 +327,10 @@ public class OAuthServlet extends HttpServlet {
                         ("datasets:protect".equals(view.scope()) ? "Protéger un jeu de données de votre organisation." : "") +
                         ("datasets:import".equals(view.scope()) ? "Importer un jeu de données dans votre organisation." : "") +
                         ("audit:read".equals(view.scope()) ? "Consulter le journal de votre organisation." : "") +
+                        ("recipients:manage".equals(view.scope()) ? "Consulter et inscrire les destinataires de votre organisation." : "") +
+                        ("distributions:prepare".equals(view.scope()) ? "Préparer une distribution dans votre organisation." : "") +
+                        ("distributions:validate".equals(view.scope()) ? "Valider une distribution préparée par une autre personne." : "") +
+                        ("copies:download".equals(view.scope()) ? "Télécharger votre copie avec un lien temporaire valide." : "") +
                         (OAuthScopes.profile(view.scope()) ? "Lire votre profil. " : "") +
                         (OAuthScopes.revokeFactor(view.scope()) ? "Révoquer votre facteur MFA." : "")) + "</p><p>" +
                 message + "</p><form method=post action=\"" + req.getContextPath() + INTERACTION + "\">" +

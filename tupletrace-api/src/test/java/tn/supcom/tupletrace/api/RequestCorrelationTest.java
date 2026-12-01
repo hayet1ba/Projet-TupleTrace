@@ -29,6 +29,10 @@ class RequestCorrelationTest {
     }
 
     private static HttpServletRequest request(Map<String, String> incoming) {
+        return request("/api/private", incoming);
+    }
+
+    private static HttpServletRequest request(String path, Map<String, String> incoming) {
         var attributes = new HashMap<String, Object>();
         return stub(HttpServletRequest.class, (proxy, method, args) -> switch (method.getName()) {
             case "getAttribute" -> attributes.get(args[0]);
@@ -36,7 +40,8 @@ class RequestCorrelationTest {
             case "getHeader" -> incoming.get(args[0]);
             case "getHeaders" -> Collections.enumeration(incoming.containsKey(args[0])
                     ? List.of(incoming.get(args[0])) : List.of());
-            case "getRequestURI" -> "/api/private";
+            case "getRequestURI" -> path;
+            case "getMethod" -> "GET";
             case "getContextPath" -> "";
             default -> throw new AssertionError(method);
         });
@@ -174,8 +179,9 @@ class RequestCorrelationTest {
             throw new AssertionError(method);
         });
         var external = UUID.randomUUID().toString();
-        var request = request(Map.of("X-Correlation-ID", external, "X-Request-ID", "x".repeat(8192),
-                "traceparent", "untrusted\r\nvalue"));
+        var request = request("/api/copies/01234567-89ab-cdef-0123-456789abcdef/download",
+                Map.of("X-Correlation-ID", external, "X-Request-ID", "x".repeat(8192),
+                        "traceparent", "untrusted\r\nvalue", "X-Download-Token", "synthetic-link-token"));
         List<UUID> denials = new ArrayList<>();
         var auth = new AccountAuthentication() {
             @Override void auditAnonymousDenial(UUID correlation) { denials.add(correlation); }
@@ -188,6 +194,16 @@ class RequestCorrelationTest {
         assertEquals(List.of(401), statuses);
         assertEquals("no-store", headers.get("Cache-Control"));
         assertEquals("Bearer realm=\"TupleTrace\"", headers.get("WWW-Authenticate"));
+    }
+
+    @Test void legacyAuthorizationUsesTheCanonicalMappingToDenyDistributionAliases() {
+        var encoded = stub(HttpServletRequest.class, (p, method, args) -> switch (method.getName()) {
+            case "getRequestURI" -> "/api/%64istributions";
+            case "getServletPath" -> "/api";
+            case "getPathInfo" -> "/distributions";
+            default -> throw new AssertionError(method);
+        });
+        assertFalse(AccountAuthentication.legacyRouteAllows(encoded));
     }
 
     @Test void publicRequestKeepsOneIdFromAuthenticationToRest() {

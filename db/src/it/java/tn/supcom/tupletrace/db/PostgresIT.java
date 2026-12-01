@@ -90,12 +90,40 @@ class PostgresIT {
         var migrations = flyway.info().all();
         var versions = java.util.Arrays.stream(migrations).filter(m -> m.getVersion() != null)
                 .map(m -> m.getVersion().getVersion()).collect(java.util.stream.Collectors.toSet());
-        for (int i = 1; i <= 15; i++) assertTrue(versions.contains(Integer.toString(i)), "Missing V" + i);
+        for (int i = 1; i <= 17; i++) assertTrue(versions.contains(Integer.toString(i)), "Missing V" + i);
         assertEquals(migrations.length, initialMigrations);
         for (var migration : migrations) assertTrue(migration.getState().isResolved() && migration.getState().isApplied());
         flyway.validate();
         assertEquals(0, flyway.migrate().migrationsExecuted);
         assertEquals(initialMigrations, flyway.info().applied().length);
+    }
+
+    @Test
+    void storesOnlyCanonicalDistributionScopesViaTheApplicationRole() throws SQLException {
+        var client = "distribution-test-" + UUID.randomUUID();
+        var begin = "SELECT tt.oauth_begin(?,?,?,?,?,?,?)";
+        try (var app = application()) {
+            app.setAutoCommit(false);
+            try (var reader = migrator()) {
+                var fixtures = java.util.List.of("recipients:manage", "distributions:prepare",
+                        "distributions:validate", "copies:download");
+                var challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+                var callback = "https://test.invalid/callback";
+                for (var scope : fixtures) {
+                    var id = UUID.randomUUID();
+                    execute(app, begin, id, new byte[32], client, callback, challenge, "test", scope);
+                    assertEquals(scope, scalar(app, "SELECT scope FROM tt.oauth_view(?,?)",
+                            id, new byte[32]));
+                    assertEquals("0", scalar(reader, "SELECT count(*) FROM tt.oauth_interaction WHERE id=?", id));
+                }
+                for (var rejected : java.util.List.of("copies:write", "copies:download profile")) {
+                    expectSqlState(app, "23514", begin, UUID.randomUUID(), new byte[32], client, callback,
+                            challenge, "test", rejected);
+                }
+            } finally {
+                app.rollback();
+            }
+        }
     }
 
     @Test

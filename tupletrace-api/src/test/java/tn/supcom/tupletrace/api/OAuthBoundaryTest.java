@@ -85,6 +85,98 @@ class OAuthBoundaryTest {
             assertThrows(RuntimeException.class, () -> OAuthServlet.parse(bad));
     }
 
+    @Test void distributionScopesAndCorsMatchOnlyExactRoutes() {
+        var id = "01234567-89ab-cdef-0123-456789abcdef";
+        var validate = "/api/distributions/" + id + "/validate";
+        var download = "/api/copies/" + id + "/download";
+        for (var route : new String[][] {
+                {"GET", "/api/recipients", "recipients:manage"},
+                {"POST", "/api/recipients", "recipients:manage"},
+                {"POST", "/api/distributions", "distributions:prepare"},
+                {"GET", "/api/distributions", "distributions:prepare"},
+                {"GET", "/api/distributions", "distributions:validate"},
+                {"GET", "/api/distributions/" + id, "distributions:prepare"},
+                {"GET", "/api/distributions/" + id, "distributions:validate"},
+                {"POST", validate, "distributions:validate"},
+                {"POST", "/api/distributions/" + id + "/revoke", "distributions:validate"},
+                {"GET", "/api/copies", "copies:download"},
+                {"POST", "/api/copies/" + id + "/links", "copies:download"},
+                {"GET", download, "copies:download"}
+        }) {
+            assertTrue(AccountAuthentication.scopeAllows(route[2], route[0], route[1]));
+            assertTrue(OAuthCors.allowsMethod(route[1], route[0]));
+            assertFalse(AccountAuthentication.scopeAllows(null, route[0], route[1]));
+            assertFalse(AccountAuthentication.scopeAllows("profile", route[0], route[1]));
+            assertFalse(AccountAuthentication.scopeAllows("profile " + route[2], route[0], route[1]));
+        }
+        for (var route : new String[][] {
+                {"PUT", "/api/recipients"}, {"DELETE", "/api/recipients/" + id},
+                {"POST", "/api/recipients/" + id}, {"GET", "/api/recipients/"},
+                {"GET", validate}, {"POST", validate + "/"}, {"POST", validate.replace(id, "123")},
+                {"POST", "/api/distributions/" + id + "/cancel"}, {"DELETE", "/api/distributions/" + id},
+                {"POST", "/api/distributions;ignored"}, {"GET", download + ";ignored"},
+                {"HEAD", download}, {"POST", download}, {"GET", "/api/copies/" + id + "/links"},
+                {"GET", "/api/copies/mine"}, {"POST", "/api/copies"}
+        }) {
+            assertFalse(OAuthCors.allowsMethod(route[1], route[0]));
+            for (var scope : new String[] {null, "recipients:manage", "distributions:prepare",
+                    "distributions:validate", "copies:download"}) {
+                assertFalse(AccountAuthentication.scopeAllows(scope, route[0], route[1]));
+            }
+        }
+        assertFalse(AccountAuthentication.scopeAllows("distributions:validate", "POST", "/api/distributions"));
+        assertFalse(AccountAuthentication.scopeAllows("distributions:prepare", "POST", validate));
+        assertFalse(AccountAuthentication.scopeAllows("distributions:prepare", "POST", "/api/distributions/" + id + "/revoke"));
+        assertTrue(OAuthCors.allowsHeader(download, "GET", "x-download-token"));
+        assertFalse(OAuthCors.allowsHeader(download, "POST", "X-Download-Token"));
+        assertFalse(OAuthCors.allowsHeader(validate, "POST", "X-Download-Token"));
+        assertFalse(OAuthCors.allowsHeader(download, "GET", "X-Unregistered-Header"));
+    }
+
+    @Test void distributionOperationsRequireTheAssignedRoleAndRecentTotpForValidation() {
+        var now = java.time.Instant.parse("2026-01-01T12:00:00Z");
+        var factor = java.util.UUID.randomUUID();
+        var recent = new tn.supcom.tupletrace.security.TotpFactor.Proof(factor, now.minusSeconds(300), false);
+        var stale = new tn.supcom.tupletrace.security.TotpFactor.Proof(factor, now.minusSeconds(301), false);
+        var future = new tn.supcom.tupletrace.security.TotpFactor.Proof(factor, now.plusSeconds(1), false);
+        var recovered = new tn.supcom.tupletrace.security.TotpFactor.Proof(factor, now, true);
+        var owner = java.util.Set.of("PROPRIETAIRE");
+        var manager = java.util.Set.of("GESTIONNAIRE");
+        var recipient = java.util.Set.of("DESTINATAIRE");
+        var id = "01234567-89ab-cdef-0123-456789abcdef";
+        var validation = "/api/distributions/" + id + "/validate";
+        var authenticated = identity(recent);
+        assertTrue(authenticated.hasRecentTotp(now));
+        assertTrue(identity(new tn.supcom.tupletrace.security.TotpFactor.Proof(factor, now, false)).hasRecentTotp(now));
+        assertFalse(identity(null).hasRecentTotp(now));
+        assertFalse(identity(stale).hasRecentTotp(now));
+        assertFalse(identity(future).hasRecentTotp(now));
+        assertFalse(identity(recovered).hasRecentTotp(now));
+        assertTrue(DistributionAccess.RECIPIENTS.allowsRole(manager));
+        assertFalse(DistributionAccess.RECIPIENTS.allowsRole(owner));
+        assertFalse(DistributionAccess.RECIPIENTS.allowsRole(recipient));
+        assertTrue(DistributionAccess.PREPARE.allowsRole(manager));
+        assertFalse(DistributionAccess.PREPARE.allowsRole(owner));
+        assertTrue(DistributionAccess.VALIDATE.permits(owner, authenticated, validation, now));
+        assertTrue(DistributionAccess.VALIDATE.permits(owner, identity(stale), "/api/distributions", now));
+        assertFalse(DistributionAccess.VALIDATE.permits(manager, authenticated, validation, now));
+        assertFalse(DistributionAccess.VALIDATE.permits(owner, identity(null), validation, now));
+        assertFalse(DistributionAccess.VALIDATE.permits(owner, identity(stale), validation, now));
+        assertFalse(DistributionAccess.VALIDATE.permits(owner, identity(future), validation, now));
+        assertFalse(DistributionAccess.VALIDATE.permits(owner, identity(recovered), validation, now));
+        assertTrue(DistributionAccess.DOWNLOAD.allowsRole(recipient));
+        assertFalse(DistributionAccess.DOWNLOAD.allowsRole(owner));
+        for (var operation : DistributionAccess.values()) {
+            assertFalse(operation.allowsRole(java.util.Set.of()));
+            assertFalse(operation.allowsRole(java.util.Set.of("ADMINISTRATEUR", "AUDITEUR", "ENQUETEUR")));
+        }
+    }
+
+    private static tn.supcom.tupletrace.security.AccessTokens.Identity identity(
+            tn.supcom.tupletrace.security.TotpFactor.Proof proof) {
+        return new tn.supcom.tupletrace.security.AccessTokens.Identity(null, null, null, null, proof);
+    }
+
     @Test void preflightMatchesOnlyPublishedMethodsAndPaths() {
         String item = "/api/datasets/1448ed0e-164c-4f07-a125-7dd32400e409";
         assertTrue(OAuthCors.allowsMethod("/api/datasets", "GET"));

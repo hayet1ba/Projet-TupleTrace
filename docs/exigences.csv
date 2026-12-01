@@ -26,18 +26,18 @@ SR-NRP-02;Non-répudiation et preuves;Les rapports d'investigation sont signés 
 SR-NRP-03;Non-répudiation et preuves;Tout rapport contient : organisation, jeu et version, hash de l'extrait, n, k, p-valeur, seuil, nombre N de comparaisons, conclusion, incertitudes, version du moteur et signature. Une modification ultérieure est détectée.;P1;SEC-23, 40;I1, I2;CA-09, CA-15;INV;proposée
 SR-NRP-04;Non-répudiation et preuves;Chaque distribution validée conserve l'identité de l'opération, l'organisation, la version du jeu, le destinataire, le hash et l'horodatage. Une correction ajoute un événement compensatoire sans effacer le précédent.;P1;SEC-20;I3;CA-01, CA-07, CA-17;FP;proposée
 SR-AUT-01;Authentification;"Mots de passe hachés en Argon2id ; longueur ≥ 12.";P1;CdC;S1;;CPT;proposée
-SR-AUT-02;Authentification;MFA obligatoire pour propriétaire, administrateur et auditeur.;P1;CdC;S1;;CPT;proposée
+SR-AUT-02;Authentification;MFA obligatoire pour propriétaire, administrateur et auditeur.;P1;CdC;S1, preuve TOTP signée de cinq minutes et refus des preuves de récupération à la validation;;CPT;proposée
 SR-AUT-03;Authentification;"Les échecs de connexion sont limités par compte et par origine, avec une réponse uniforme et un événement d'audit sans secret ; les seuils retenus sont configurés et justifiés.";P2;SEC-03;S1;;CPT;proposée
 SR-AUT-04;Authentification;JWT ES256, durée ≤ 15 min, refresh avec rotation.;P1;CdC;S1;;CPT;proposée
 SR-AUT-05;Authentification;Une opération privée sans identité serveur valide est refusée (401) avant toute lecture de données, génération de copie ou consultation du registre.;P1;SEC-01;S1;;CPT;proposée
 SR-AUT-06;Authentification;Un lien de téléchargement est à usage limité et expire sous 24 h.;P1;CdC;S1;CA-11;CPT, FP;proposée
 SR-AUZ-01;Autorisation;"Refus par défaut ; matrice des droits appliquée côté serveur.";P1;CdC;S1;;CPT;proposée
 SR-AUZ-02;Autorisation;Tout accès à un jeu, une copie ou un rapport vérifie l'organisation et la ressource (pas d'IDOR).;P1;"CdC ; SEC-05";S1;CA-02;FP;proposée
-SR-AUZ-03;Autorisation;Une distribution n'est générée qu'après validation par un propriétaire différent du préparateur.;P1;CdC;S1;CA-10, CA-17;FP;proposée
+SR-AUZ-03;Autorisation;Une distribution n'est générée qu'après validation par un propriétaire différent du préparateur.;P1;CdC;S1, matrice scope/rôle et garde V16 sur un propriétaire différent du préparateur;CA-10, CA-17;FP;proposée
 SR-AUZ-04;Autorisation;"L'autorisation est réévaluée au lancement d'un job et avant sa publication ; un job dont l'autorisation a été révoquée ou a expiré avant le commit ne publie rien.";P1;SEC-02, 35;S1, S3;;FP;proposée
-SR-AUZ-05;Autorisation;Un accès révoqué interdit tout nouveau téléchargement immédiatement.;P1;CdC;S1;CA-11;FP;proposée
+SR-AUZ-05;Autorisation;Un accès révoqué interdit tout nouveau téléchargement immédiatement.;P1;CdC;S1, autorisation IAM de la révocation et refus d'une consommation après révocation en PostgreSQL;CA-11;FP;proposée
 SR-AUZ-06;Autorisation;L'administrateur technique n'a aucun accès aux jeux, copies ni clés.;P1;"CdC ; SEC-06";S1;CA-18;FP, ADM;proposée
-SR-AUZ-07;Autorisation;"Chaque téléchargement vérifie en base l'état de la distribution (VALIDATED, non REVOKED), l'expiration, le quota, l'organisation et le destinataire associé ; un lien seul ne constitue pas une autorisation.";P1;SEC-07, 36;S1;CA-02, CA-11;FP;proposée
+SR-AUZ-07;Autorisation;"Chaque téléchargement vérifie en base l'état de la distribution (VALIDATED, non REVOKED), l'expiration, le quota, l'organisation et le destinataire associé ; un lien seul ne constitue pas une autorisation.";P1;SEC-07, 36;S1, Bearer et scope requis sur HTTPS, CORS du jeton de lien, vérification V16 du propriétaire et de l'organisation;CA-02, CA-11;FP;proposée
 SR-PRV-01;Vie privée;Les associations copie/destinataire ne sont visibles que par les rôles habilités.;P1;"CdC ; SEC-08";S1;;CPT, FP;proposée
 SR-PRV-02;Vie privée;Seules des données synthétiques ou publiques sont utilisées en test.;P1;CdC;Revue;;;proposée
 SR-PRV-03;Vie privée;"L'intégrité du registre est vérifiée avant toute association nominative dans un rapport ; en cas d'échec, l'association est déclarée non fiable.";P1;SEC-43;I3;;INV;proposée

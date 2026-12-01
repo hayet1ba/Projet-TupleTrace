@@ -61,6 +61,7 @@ public final class OAuthHttpsChecks {
             assertTrue(rows.next() && "tupletrace_test".equals(rows.getString(1)) && "tt_migrator".equals(rows.getString(2)));
             new OAuthHttpsChecks(db, http).verify();
             new OAuthHttpsChecks(db, http).datasetBoundary();
+            new OAuthHttpsChecks(db, http).distributionBoundary();
             new OAuthHttpsChecks(db, http).recoveryBoundary();
             new OAuthHttpsChecks(db, http).iamAccessBoundary();
         }
@@ -244,6 +245,10 @@ public final class OAuthHttpsChecks {
     }
 
     private JsonObject tokenFor(String scope,String otp) throws Exception {
+        return json(send("/oauth/token", authorizationCode(scope, otp), null, 200));
+    }
+
+    private Map<String,String> authorizationCode(String scope, String otp) throws Exception {
         String loginCsrf=start(scope);
         send("/oauth/interaction",Map.of("csrf",loginCsrf,"action","login","email",email,
                 "password",password,"otp",otp),null,303);
@@ -251,8 +256,117 @@ public final class OAuthHttpsChecks {
         String callback=location(send("/oauth/interaction",Map.of("csrf",consent,"action","allow"),null,303));
         assertTrue(callback.startsWith(CALLBACK+"?code=") && callback.endsWith("&state="+state));
         String code=callback.substring(callback.indexOf("?code=")+6,callback.indexOf("&state="));
-        return json(send("/oauth/token",Map.of("grant_type","authorization_code","client_id","tupletrace-pwa",
-                "redirect_uri",CALLBACK,"code",code,"code_verifier",verifier),null,200));
+        return Map.of("grant_type","authorization_code","client_id","tupletrace-pwa",
+                "redirect_uri",CALLBACK,"code",code,"code_verifier",verifier);
+    }
+
+    private void distributionBoundary() throws Exception {
+        String distribution = "/distributions/" + UUID.randomUUID();
+        String copy = "/copies/" + UUID.randomUUID();
+        String marker = "synthetic-private-download-header";
+        for (var route : List.of("GET /recipients", "POST /recipients", "GET /distributions",
+                "POST /distributions", "GET " + distribution, "POST " + distribution + "/validate",
+                "POST " + distribution + "/revoke", "GET /copies", "POST " + copy + "/links",
+                "GET " + copy + "/download")) {
+            var parts = route.split(" ");
+            var anonymous = distributionRequest(parts[0], parts[1], null, marker);
+            assertEquals(401, anonymous.statusCode(), route);
+            assertEquals("Bearer realm=\"TupleTrace\"", anonymous.headers().firstValue("WWW-Authenticate").orElseThrow());
+            assertFalse(anonymous.body().contains(marker));
+            assertTrue(anonymous.headers().firstValue("X-Download-Token").isEmpty());
+        }
+        var origin = "https://client.example.invalid";
+        var cors = distributionPreflight(origin, "GET", copy + "/download", "Authorization, X-Download-Token");
+        assertEquals(204, cors.statusCode());
+        assertEquals(origin, cors.headers().firstValue("Access-Control-Allow-Origin").orElseThrow());
+        assertTrue(cors.headers().firstValue("Access-Control-Allow-Headers").orElse("").contains("X-Download-Token"));
+        assertEquals(403, distributionPreflight(origin, "POST", copy + "/links", "X-Download-Token").statusCode());
+        assertEquals(403, distributionPreflight(origin, "POST", distribution + "/cancel", "Authorization").statusCode());
+        var untrusted = distributionPreflight("https://untrusted.invalid", "GET", copy + "/download", "X-Download-Token");
+        assertEquals(403, untrusted.statusCode());
+        assertTrue(untrusted.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
+
+        var manager = new OAuthHttpsChecks(db, http);
+        var org = UUID.randomUUID();
+        manager.enrollManager(org);
+        var recipients = manager.distributionBearer("recipients:manage", "");
+        // The service is absent in this revision. An allowed caller reaches REST dispatch and receives 404.
+        assertEquals(404, distributionRequest("GET", "/recipients", recipients, null).statusCode());
+        assertEquals(404, distributionRequest("POST", "/recipients", recipients, null).statusCode());
+        assertEquals(403, distributionRequest("PUT", "/recipients", recipients, null).statusCode());
+        var preparation = manager.distributionBearer("distributions:prepare", "");
+        assertEquals(404, distributionRequest("POST", "/distributions", preparation, null).statusCode());
+        assertEquals(404, distributionRequest("GET", "/distributions", preparation, null).statusCode());
+        assertEquals(404, distributionRequest("GET", distribution, preparation, null).statusCode());
+        assertEquals(403, distributionRequest("POST", distribution + "/validate", preparation, null).statusCode());
+        assertEquals(403, distributionRequest("POST", distribution + "/revoke", preparation, null).statusCode());
+        assertEquals(403, distributionRequest("POST", distribution + "/cancel", preparation, null).statusCode());
+        var pendingExchange = manager.authorizationCode("distributions:prepare", "");
+        manager.sql("DELETE FROM tt.role_assignment WHERE user_id=? AND role_name='GESTIONNAIRE'", manager.user);
+        assertEquals("invalid_grant", json(manager.send("/oauth/token", pendingExchange, null, 400)).getString("error"));
+        assertEquals(403, distributionRequest("GET", distribution, preparation, null).statusCode());
+
+        var owner = new OAuthHttpsChecks(db, http);
+        var ownerSeed = owner.enrollOwner(UUID.randomUUID());
+        var validation = owner.distributionBearer("distributions:validate", totp(ownerSeed));
+        assertEquals(404, distributionRequest("GET", "/distributions", validation, null).statusCode());
+        assertEquals(404, distributionRequest("GET", distribution, validation, null).statusCode());
+        assertEquals(404, distributionRequest("POST", distribution + "/validate", validation, null).statusCode());
+        assertEquals(404, distributionRequest("POST", distribution + "/revoke", validation, null).statusCode());
+        assertEquals(403, distributionRequest("POST", "/distributions", validation, null).statusCode());
+        var otherOwner = new OAuthHttpsChecks(db, http);
+        var otherSeed = otherOwner.enrollOwner(UUID.randomUUID());
+        var refused = otherOwner.send("/oauth/interaction", Map.of("csrf", otherOwner.start("recipients:manage"),
+                "action", "login", "email", otherOwner.email, "password", otherOwner.password, "otp", totp(otherSeed)), null, 303);
+        assertEquals(CALLBACK + "?error=access_denied&state=" + otherOwner.state, location(refused));
+        otherOwner.assertAudit(refused, "OAUTH_AUTHORIZATION_DENIED", otherOwner.user);
+
+        var recipient = new OAuthHttpsChecks(db, http);
+        var recipientSeed = recipient.enrollOrdinaryMember();
+        var downloads = recipient.distributionBearer("copies:download", totp(recipientSeed));
+        assertEquals(404, distributionRequest("GET", "/copies", downloads, null).statusCode());
+        assertEquals(404, distributionRequest("POST", copy + "/links", downloads, null).statusCode());
+        var download = distributionRequest("GET", copy + "/download", downloads, marker);
+        assertEquals(404, download.statusCode());
+        assertFalse(download.body().contains(marker));
+        assertTrue(download.headers().firstValue("X-Download-Token").isEmpty());
+        assertEquals(403, distributionRequest("GET", "/copies/mine", downloads, null).statusCode());
+        assertEquals(403, distributionRequest("GET", copy + "/links", downloads, null).statusCode());
+    }
+
+    private void enrollManager(UUID org) throws Exception {
+        sql("INSERT INTO tt.organization(id,name,status) VALUES (?,'Distribution authorization HTTPS','ACTIVE')",org);
+        sql("INSERT INTO tt.app_user(id,email,organization_id,status) VALUES (?,?,?,'ACTIVE')",user,email,org);
+        PasswordAccounts.enroll(db,user,password.toCharArray());
+        sql("INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'GESTIONNAIRE')",org,user);
+    }
+
+    private static String totp(byte[] seed) throws Exception {
+        return TotpFactor.code(seed, Instant.now().getEpochSecond() / 30);
+    }
+
+    private String distributionBearer(String scope, String otp) throws Exception {
+        var token = tokenFor(scope, otp);
+        assertEquals(scope, token.getString("scope"));
+        return token.getString("access_token");
+    }
+
+    private HttpResponse<String> distributionRequest(String method, String path, String bearer, String link) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(BASE + path)).timeout(Duration.ofSeconds(15))
+                .method(method, HttpRequest.BodyPublishers.noBody());
+        if (bearer != null) request.header("Authorization", "Bearer " + bearer);
+        if (link != null) request.header("X-Download-Token", link);
+        var result = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals("no-store", result.headers().firstValue("Cache-Control").orElse(""));
+        return result;
+    }
+
+    private HttpResponse<Void> distributionPreflight(String origin, String method, String path, String headers) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(BASE + path)).timeout(Duration.ofSeconds(15))
+                .header("Origin", origin).header("Access-Control-Request-Method", method)
+                .header("Access-Control-Request-Headers", headers)
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build();
+        return http.send(request, HttpResponse.BodyHandlers.discarding());
     }
 
     private void recoveryBoundary() throws Exception {

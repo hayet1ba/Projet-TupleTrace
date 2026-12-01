@@ -13,7 +13,9 @@ public final class OAuthScopes {
 
     public static boolean canonical(String value) {
         return "datasets:protect".equals(value) || "iam:admin".equals(value) || "iam:recovery".equals(value) || "datasets:read".equals(value) || "datasets:import".equals(value) || "audit:read".equals(value) || "".equals(value) || "profile".equals(value) || "mfa:revoke".equals(value)
-                || "mfa:revoke profile".equals(value);
+                || "mfa:revoke profile".equals(value)
+                || "recipients:manage".equals(value) || "distributions:prepare".equals(value)
+                || "distributions:validate".equals(value) || "copies:download".equals(value);
     }
 
     public static boolean profile(String value) {
