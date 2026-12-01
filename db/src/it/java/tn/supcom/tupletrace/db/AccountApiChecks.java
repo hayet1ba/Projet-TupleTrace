@@ -313,6 +313,11 @@ public final class AccountApiChecks {
         }
         request("/audit?limit=101",null,auditToken,400);
         request("/audit?organization="+other,null,auditToken,400);
+        for (String query : List.of("limit=1&limit=2","after=0&after=0","after=-1","limit=0",
+                "limit=abc","after=9223372036854775808","limit=2147483648")) {
+            var invalid = request("/audit?"+query,null,auditToken,400);
+            problem(invalid.body(),400,invalid.headers());
+        }
         request("/audit",null,token,403);
         login(email, password, accepted, 401);
         request("/private", null, token, 200);

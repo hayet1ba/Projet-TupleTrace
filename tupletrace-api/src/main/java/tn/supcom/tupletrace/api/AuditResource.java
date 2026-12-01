@@ -18,13 +18,21 @@ public class AuditResource {
     @Resource(lookup="java:/jdbc/TupleTraceDS") DataSource database;
 
     @GET @RolesAllowed("AUDITEUR")
-    public Response page(@Context HttpServletRequest request, @DefaultValue("0") @QueryParam("after") long after,
-                         @DefaultValue("50") @QueryParam("limit") int limit) throws Exception {
+    public Response page(@Context HttpServletRequest request, @DefaultValue("0") @QueryParam("after") String afterValue,
+                         @DefaultValue("50") @QueryParam("limit") String limitValue) throws Exception {
         var who = (AccessTokens.Identity) request.getAttribute(AccessTokens.Identity.class.getName());
-        if (who == null || !"audit:read".equals(who.oauthScope())) throw new ForbiddenException();
+        if (who == null || !"audit:read".equals(who.oauthScope())) return Response.status(403).build();
         if (!Set.of("after","limit").containsAll(request.getParameterMap().keySet())
-                || request.getParameterMap().values().stream().anyMatch(v -> v.length != 1)) throw new BadRequestException();
-        if (after < 0 || limit < 1 || limit > 100) throw new BadRequestException();
+                || request.getParameterMap().values().stream().anyMatch(v -> v.length != 1)) return Response.status(400).build();
+        long after;
+        int limit;
+        try {
+            after = Long.parseLong(afterValue);
+            limit = Integer.parseInt(limitValue);
+        } catch (NumberFormatException invalidPage) {
+            return Response.status(400).build();
+        }
+        if (after < 0 || limit < 1 || limit > 100) return Response.status(400).build();
         var events = new ArrayList<Map<String,Object>>();
         try (var db = database.getConnection(); var q = db.prepareStatement(
                 "SELECT * FROM tt.audit_page(?,?,?,?) ORDER BY sequence_no")) {
