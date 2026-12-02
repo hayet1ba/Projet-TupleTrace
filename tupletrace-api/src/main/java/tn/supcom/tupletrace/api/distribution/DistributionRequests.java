@@ -2,6 +2,7 @@ package tn.supcom.tupletrace.api.distribution;
 
 import tn.supcom.tupletrace.api.distribution.DistributionException.Reason;
 import tn.supcom.tupletrace.domain.distribution.NewDistribution;
+import tn.supcom.tupletrace.domain.distribution.NewDownloadLink;
 import tn.supcom.tupletrace.domain.distribution.NewRecipient;
 
 import java.io.InputStream;
@@ -13,10 +14,11 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
-/** Corps des requêtes de création : un destinataire, une distribution. */
+/** Corps des requêtes de création : un destinataire, une distribution, un lien de téléchargement. */
 final class DistributionRequests {
     static final int MAX_RECIPIENT_BODY = 4 * 1024;
     static final int MAX_DISTRIBUTION_BODY = 8 * 1024;
+    static final int MAX_LINK_BODY = 1024;
     /** Validité maximale d'un profil : 10 ans (borne de saisie ; la base exige seulement une date future). */
     static final Duration MAX_VALIDITY = Duration.ofDays(3_650);
 
@@ -81,6 +83,27 @@ final class DistributionRequests {
                 plans.add(new NewDistribution.Plan(recipientId, quota));
             }
             return new PreparationRequest(datasetId, List.copyOf(plans));
+        }
+    }
+
+    /**
+     * {@code {"maxUses": 1, "ttlMinutes": 60}} : 1 à 10 usages, 1 à 1 440 minutes (24 h au plus,
+     * SR-AUT-06). La base vérifie en plus que le lien tient dans le quota restant de la copie.
+     */
+    record LinkRequest(int maxUses, int ttlMinutes) {
+        static LinkRequest read(String contentType, InputStream body) {
+            var object = JsonRequests.object(contentType, body, MAX_LINK_BODY, 16);
+            var fields = Set.of("maxUses", "ttlMinutes");
+            JsonRequests.fields(object, fields, fields, "lien");
+            int maxUses = JsonRequests.integer(object, "maxUses");
+            int ttlMinutes = JsonRequests.integer(object, "ttlMinutes");
+            if (maxUses < NewDownloadLink.MIN_USES || maxUses > NewDownloadLink.MAX_USES) {
+                throw new DistributionException(Reason.UNPROCESSABLE, "usages hors de [1, 10]");
+            }
+            if (ttlMinutes < NewDownloadLink.MIN_TTL_MINUTES || ttlMinutes > NewDownloadLink.MAX_TTL_MINUTES) {
+                throw new DistributionException(Reason.UNPROCESSABLE, "durée de vie hors de [1, 1440] minutes");
+            }
+            return new LinkRequest(maxUses, ttlMinutes);
         }
     }
 }

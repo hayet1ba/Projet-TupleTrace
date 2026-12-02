@@ -3,6 +3,7 @@ package tn.supcom.tupletrace.api.distribution;
 import tn.supcom.tupletrace.domain.distribution.Distribution;
 import tn.supcom.tupletrace.domain.distribution.PlannedRecipient;
 import tn.supcom.tupletrace.domain.distribution.Recipient;
+import tn.supcom.tupletrace.domain.distribution.RecipientCopy;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -18,6 +19,30 @@ import java.util.UUID;
  */
 final class DistributionJson {
     private DistributionJson() {}
+
+    /** {@code [{id, datasetName, rowCount, remainingDownloads}]} : les copies du destinataire. */
+    static List<Map<String, Object>> copies(List<RecipientCopy> copies) {
+        var result = new ArrayList<Map<String, Object>>(copies.size());
+        for (var copy : copies) {
+            var body = new LinkedHashMap<String, Object>();
+            body.put("id", text(copy.id()));
+            body.put("datasetName", copy.datasetName());
+            body.put("rowCount", copy.rowCount());
+            body.put("remainingDownloads", copy.remainingDownloads());
+            result.add(body);
+        }
+        return result;
+    }
+
+    /** {@code {id, token, maxUses, expiresAt}} : le jeton n'apparaît que dans cette réponse. */
+    static Map<String, Object> link(CopyService.CreatedLink link) {
+        var body = new LinkedHashMap<String, Object>();
+        body.put("id", text(link.id()));
+        body.put("token", link.token());
+        body.put("maxUses", link.maxUses());
+        body.put("expiresAt", text(link.expiresAt()));
+        return body;
+    }
 
     /** {@code {id, userId, email, purpose, validUntil, status, createdAt}}. */
     static Map<String, Object> recipient(Recipient recipient) {

@@ -290,8 +290,8 @@ public final class OAuthHttpsChecks {
         var org = UUID.randomUUID();
         manager.enrollManager(org);
         var recipients = manager.distributionBearer("recipients:manage", "");
-        // Lot 3b-1: recipients and preparation are served. An empty body is refused with 400; routes not
-        // yet served (validate, revoke, copies) still reach REST dispatch and receive 404.
+        // Lots 3b-1 and 3b-3: recipients, preparation and copies are served. An empty body is refused with 400;
+        // routes not yet served (validate, revoke) still reach REST dispatch and receive 404.
         assertEquals(200, distributionRequest("GET", "/recipients", recipients, null).statusCode());
         assertEquals(400, distributionRequest("POST", "/recipients", recipients, null).statusCode());
         assertEquals(403, distributionRequest("PUT", "/recipients", recipients, null).statusCode());
@@ -325,8 +325,8 @@ public final class OAuthHttpsChecks {
         var recipient = new OAuthHttpsChecks(db, http);
         var recipientSeed = recipient.enrollOrdinaryMember();
         var downloads = recipient.distributionBearer("copies:download", totp(recipientSeed));
-        assertEquals(404, distributionRequest("GET", "/copies", downloads, null).statusCode());
-        assertEquals(404, distributionRequest("POST", copy + "/links", downloads, null).statusCode());
+        assertEquals(200, distributionRequest("GET", "/copies", downloads, null).statusCode());
+        assertEquals(400, distributionRequest("POST", copy + "/links", downloads, null).statusCode());
         var download = distributionRequest("GET", copy + "/download", downloads, marker);
         assertEquals(404, download.statusCode());
         assertFalse(download.body().contains(marker));
