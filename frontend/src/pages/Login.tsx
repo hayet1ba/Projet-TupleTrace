@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { errorMessage } from '../api/client';
 import type { Role } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
@@ -55,6 +55,7 @@ export default function Login() {
         )}
         {error && <p className="error" role="alert">{error}</p>}
         <button type="submit" disabled={busy}>{busy ? 'Redirection…' : 'Se connecter'}</button>
+        {!USE_MOCK_AUTH && <p><Link to="/mot-de-passe-oublie">Mot de passe oublié ?</Link></p>}
       </form>
       </div>
     </main>

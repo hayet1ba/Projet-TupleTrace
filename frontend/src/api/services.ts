@@ -30,7 +30,20 @@ export async function createDataset(draft: CsvDraft, pk: string, columns: Column
 
 export async function protectDataset(id: string): Promise<Dataset> {
   if (USE_MOCKS) { datasets = datasets.map((d) => d.id === id ? { ...d, status: 'PROTECTED' } : d); return getDataset(id); }
+  // Corps vide = valeurs par défaut (gamma 5). Réponse 201 avec le rapport de qualité.
   return api(`/datasets/${id}/protect`, { method: 'POST' });
+}
+
+/** Activation d'un compte invité (24 h) ou réinitialisation (15 min) : routes publiques, corps {token, password} exactement. */
+export async function redeemAccess(kind: 'activate' | 'reset', token: string, password: string): Promise<void> {
+  if (USE_MOCKS) return;
+  await api(`/iam/access/${kind}`, { method: 'POST', body: JSON.stringify({ token, password }) });
+}
+
+/** Réponse 202 uniforme, que l'adresse existe ou non. */
+export async function requestReset(email: string): Promise<void> {
+  if (USE_MOCKS) return;
+  await api('/iam/access/request-reset', { method: 'POST', body: JSON.stringify({ email }) });
 }
 
 export const listDistributions = (): Promise<Distribution[]> => USE_MOCKS ? ok(distributions) : api('/distributions');

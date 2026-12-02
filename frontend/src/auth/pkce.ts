@@ -10,8 +10,27 @@
 
 export const OAUTH_CLIENT_ID = 'tupletrace-pwa';
 export const CALLBACK_PATH = '/auth/callback';
-/** Scopes connus du serveur : "profile" ouvre GET /api/auth/me, "mfa:revoke" ouvre la révocation du facteur. */
-export type OAuthScope = 'profile' | 'mfa:revoke' | 'audit:read';
+/**
+ * Scopes connus du serveur (OAuthScopes.java). Chacun est AUTONOME : un jeton = un seul scope, sauf la combinaison
+ * historique « mfa:revoke profile ». "profile" ouvre GET /api/auth/me, "mfa:revoke" la révocation du facteur,
+ * les scopes datasets:* un par route métier (docs/contrat-protection-datasets.md), audit:read la consultation d'audit.
+ */
+export type OAuthScope =
+  | 'profile' | 'mfa:revoke'
+  | 'datasets:read' | 'datasets:import' | 'datasets:protect'
+  | 'audit:read' | 'iam:admin' | 'iam:recovery';
+
+/** Libellés pour expliquer à la personne ce que l'autorisation demandée permet. */
+export const SCOPE_LABELS: Record<OAuthScope, string> = {
+  profile: 'afficher votre profil',
+  'mfa:revoke': 'retirer votre second facteur',
+  'datasets:read': 'consulter les jeux de données de votre organisation',
+  'datasets:import': 'importer un jeu de données',
+  'datasets:protect': 'protéger un jeu de données',
+  'audit:read': 'consulter le journal d’audit',
+  'iam:admin': 'administrer les comptes de votre organisation',
+  'iam:recovery': 'générer vos codes de secours',
+};
 
 const PENDING_KEY = 'tt.oauth.pending';
 /** Le serveur expire l'interaction au bout de 5 minutes ; on ne garde pas le verifier plus longtemps. */

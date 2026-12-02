@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { errorMessage } from '../api/client';
 import { createDataset } from '../api/services';
+import type { Dataset } from '../api/types';
 import { getDraft, setDraft } from '../lib/csv';
 import { toleranceError } from '../lib/importConfig';
 
@@ -9,10 +10,19 @@ const fmt = (n?: number) => (n === undefined ? '' : String(Math.round(n * 1e4) /
 
 export default function Schema() {
   const draft = getDraft();
-  const nav = useNavigate();
   const [marked, setMarked] = useState<Record<string, boolean>>({});
   const [tol, setTol] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  const [created, setCreated] = useState<Dataset | null>(null);
+  if (created) {
+    return (
+      <section>
+        <h1>Jeu importé</h1>
+        <p role="status">« {created.name} » est importé ({created.rows} lignes, statut {created.status === 'IMPORTED' ? 'importé' : created.status}).</p>
+        <p>Pour le consulter ou le protéger, le serveur demandera une autorisation dédiée. <Link to="/datasets">Voir mes jeux de données</Link></p>
+      </section>
+    );
+  }
   if (!draft || !draft.pk) return <Navigate to="/datasets/import" replace />;
 
   const isForbidden = (name: string, f: boolean) => f || name === draft.pk;
@@ -27,7 +37,7 @@ export default function Schema() {
     try {
       const d = await createDataset(draft!, draft!.pk!, cols.map((c) => ({ name: c.name, tolerance: Number((tol[c.name] ?? '').replace(',', '.')) })));
       setDraft(null);
-      nav(`/datasets/${d.id}`);
+      setCreated(d);
     } catch (e) { setError(errorMessage(e)); }
   }
 

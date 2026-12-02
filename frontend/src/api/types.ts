@@ -13,12 +13,24 @@ export interface SessionUser {
 }
 
 export type DatasetStatus = 'IMPORTED' | 'PROTECTED' | 'FAILED';
+/** Rapport de qualité d'une protection (BF-WM-02). Jamais de min/max : ce sont de vraies valeurs de lignes. */
+export interface QualityColumn {
+  attributeId: number; name: string; values: number; markedCells: number; changedCells: number;
+  maxAbsoluteError: number | null; meanAbsoluteError: number | null;
+  meanBefore: number | null; meanAfter: number | null; varianceBefore: number | null; varianceAfter: number | null;
+}
+export interface Protection {
+  gamma: number;
+  quality: { tuples: number; selectedRows: number; watermarkRows: number; markedCells: number; skippedNullCells: number; columns: QualityColumn[] };
+}
+/** docs/contrat-import-datasets.md et docs/contrat-protection-datasets.md : `protection` seulement sur le détail et la protection. */
 export interface Dataset {
   id: string;
   name: string;
   version: number;
   rows: number;
   status: DatasetStatus;
+  protection?: Protection | null;
 }
 
 export type DistributionState = 'PENDING' | 'VALIDATED' | 'FAILED' | 'REVOKED';

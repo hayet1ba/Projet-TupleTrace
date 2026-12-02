@@ -24,6 +24,22 @@ Contrat de Yosr : `docs/contrat-import-datasets.md` (main, PR #20). `config` est
 - `step` omis (résolution par défaut : 1 pour INTEGER, 10^-scale pour DECIMAL). Le client vérifie `tolerance` > 0 et ≥ résolution.
 - Types estimés sur les premiers 256 Kio ; le serveur revalide tout le fichier (422, fichier refusé en entier). Erreurs sans détail par colonne : seule la référence (traceId) est affichée. Limite : 50 Mio (Undertow `max-post-size` = 52,5 Mio, doit rester > limite serveur pour un 413 `problem+json`).
 
+## Scopes OAuth : un jeton, un scope, une opération
+Le serveur délivre des scopes autonomes (`OAuthScopes.java`) : `profile`, `mfa:revoke`, `datasets:read`, `datasets:import`, `datasets:protect`, `audit:read`, `iam:admin`, `iam:recovery`. Seule la combinaison `mfa:revoke profile` est admise ; chaque route métier exige SON scope (`docs/contrat-protection-datasets.md`).
+- Connexion : scope `profile` (rôles via `GET /api/auth/me`).
+- Lister / détailler un jeu : `datasets:read`. Importer : `datasets:import`. Protéger : `datasets:protect`.
+- Chaque autorisation recharge la page et remplace le jeton (en mémoire). Le frontend garde seulement le PROFIL (rôles, nom) dans `sessionStorage` (`tt.profile`, jamais de jeton), repris uniquement pour le même `sub`.
+- `RequireScope` explique et redirige sur clic. L'import (fichier choisi, schéma, envoi) se fait sous un seul jeton `datasets:import` ; la protection se confirme sur un écran dédié sous `datasets:protect` (la réponse 201 contient le jeu et son rapport) ; la liste redemande `datasets:read`.
+- Question pour Chaima : chaque autorisation redemande-t-elle mot de passe + TOTP ? Un SSO court dans le cookie `__Host-tt-oauth` éviterait trois passages MFA pour importer, lister et protéger.
+
+## Activation et réinitialisation du mot de passe (routes publiques)
+| Écran | Route PWA | Appel |
+|---|---|---|
+| Activation (invitation, 24 h) | `/activation#token=…` | `POST /api/iam/access/activate` `{token, password}` : 204 ou 400 |
+| Réinitialisation (15 min) | `/reinitialisation#token=…` | `POST /api/iam/access/reset` `{token, password}` : 204 ou 400 |
+| Mot de passe oublié | `/mot-de-passe-oublie` | `POST /api/iam/access/request-reset` `{email}` : 202 toujours |
+Le corps contient exactement ces champs. Mot de passe : 12 points de code Unicode au moins, 1 024 unités UTF-16 au plus, aucune transformation. 429 en cas de limite. Le jeton est lu dans le fragment (préféré) ou la query, puis retiré de l'adresse. **À fixer avec Chaima** : le format du lien envoyé par `IamDelivery` (le dépôt n'a pas de transport de production) ; nous proposons `https://<PWA>/activation#token=<jeton>` et `/reinitialisation#token=<jeton>`.
+
 ## Manquant côté backend (à demander à Cheima)
 | Besoin | Proposition |
 |---|---|

@@ -1,7 +1,9 @@
 import { Route, Routes } from 'react-router-dom';
 import Layout from './components/Layout';
 import RequireRole from './components/RequireRole';
+import RequireScope from './components/RequireScope';
 import Account from './pages/Account';
+import { Activation, RequestReset, ResetPassword } from './pages/Access';
 import Admin from './pages/Admin';
 import Audit from './pages/Audit';
 import AuthCallback from './pages/AuthCallback';
@@ -21,13 +23,19 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
+      <Route path="/activation" element={<Activation />} />
+      <Route path="/reinitialisation" element={<ResetPassword />} />
+      <Route path="/mot-de-passe-oublie" element={<RequestReset />} />
       <Route element={<RequireRole />}>
         <Route element={<Layout />}>
           <Route index element={<Dashboard />} />
           <Route element={<RequireRole roles={['owner']} />}>
-            <Route path="datasets" element={<Datasets />} />
-            <Route path="datasets/import" element={<ImportCsv />} />
-            <Route path="datasets/import/schema" element={<Schema />} />
+            {/* Un scope par route métier (docs/contrat-protection-datasets.md) : une autorisation dédiée par opération. */}
+            <Route element={<RequireScope scope="datasets:read" />}><Route path="datasets" element={<Datasets />} /></Route>
+            <Route element={<RequireScope scope="datasets:import" />}>
+              <Route path="datasets/import" element={<ImportCsv />} />
+              <Route path="datasets/import/schema" element={<Schema />} />
+            </Route>
             <Route path="datasets/:id" element={<DatasetDetail />} />
           </Route>
           <Route element={<RequireRole roles={['owner', 'manager']} />}>

@@ -5,6 +5,7 @@ export type ApiErrorKind =
   | 'unauthenticated' // 401
   | 'forbidden' // 403
   | 'not_found' // 404 (aussi réponse uniforme anti-IDOR)
+  | 'conflict' // 409 (jeu déjà protégé ou en échec, protection concurrente)
   | 'invalid' // 400 / 422
   | 'too_large' // 413
   | 'rate_limited' // 429
@@ -36,6 +37,7 @@ const MESSAGES: Record<ApiErrorKind, string> = {
   unauthenticated: 'Session expirée. Reconnectez-vous.',
   forbidden: "Vous n'avez pas le droit d'effectuer cette action.",
   not_found: 'Ressource introuvable.',
+  conflict: 'Cette opération n’est plus possible : le jeu est déjà protégé, en échec ou en cours de traitement.',
   invalid: 'Les données envoyées sont refusées. Vérifiez le fichier ou le formulaire.',
   too_large: 'Le fichier est trop volumineux.',
   rate_limited: 'Trop de demandes. Réessayez dans quelques instants.',
@@ -48,6 +50,7 @@ export function kindFromStatus(status: number): ApiErrorKind {
   if (status === 401) return 'unauthenticated';
   if (status === 403) return 'forbidden';
   if (status === 404) return 'not_found';
+  if (status === 409) return 'conflict';
   if (status === 413) return 'too_large';
   if (status === 422 || status === 400) return 'invalid';
   if (status === 429) return 'rate_limited';
