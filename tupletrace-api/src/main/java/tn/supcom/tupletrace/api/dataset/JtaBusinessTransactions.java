@@ -18,11 +18,11 @@ import java.util.Objects;
  * le bean ({@code @TransactionManagement(BEAN)}) : c'est le seul cas où un EJB a le droit de
  * l'obtenir, et il garantit qu'aucune transaction n'est ouverte pendant le traitement lourd.
  */
-final class JtaBusinessTransactions implements BusinessTransactions {
+public final class JtaBusinessTransactions implements BusinessTransactions {
     private final UserTransaction transaction;
     private final DataSource database;
 
-    JtaBusinessTransactions(UserTransaction transaction, DataSource database) {
+    public JtaBusinessTransactions(UserTransaction transaction, DataSource database) {
         this.transaction = Objects.requireNonNull(transaction);
         this.database = Objects.requireNonNull(database);
     }

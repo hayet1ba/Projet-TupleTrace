@@ -290,13 +290,14 @@ public final class OAuthHttpsChecks {
         var org = UUID.randomUUID();
         manager.enrollManager(org);
         var recipients = manager.distributionBearer("recipients:manage", "");
-        // The service is absent in this revision. An allowed caller reaches REST dispatch and receives 404.
-        assertEquals(404, distributionRequest("GET", "/recipients", recipients, null).statusCode());
-        assertEquals(404, distributionRequest("POST", "/recipients", recipients, null).statusCode());
+        // Lot 3b-1: recipients and preparation are served. An empty body is refused with 400; routes not
+        // yet served (validate, revoke, copies) still reach REST dispatch and receive 404.
+        assertEquals(200, distributionRequest("GET", "/recipients", recipients, null).statusCode());
+        assertEquals(400, distributionRequest("POST", "/recipients", recipients, null).statusCode());
         assertEquals(403, distributionRequest("PUT", "/recipients", recipients, null).statusCode());
         var preparation = manager.distributionBearer("distributions:prepare", "");
-        assertEquals(404, distributionRequest("POST", "/distributions", preparation, null).statusCode());
-        assertEquals(404, distributionRequest("GET", "/distributions", preparation, null).statusCode());
+        assertEquals(400, distributionRequest("POST", "/distributions", preparation, null).statusCode());
+        assertEquals(200, distributionRequest("GET", "/distributions", preparation, null).statusCode());
         assertEquals(404, distributionRequest("GET", distribution, preparation, null).statusCode());
         assertEquals(403, distributionRequest("POST", distribution + "/validate", preparation, null).statusCode());
         assertEquals(403, distributionRequest("POST", distribution + "/revoke", preparation, null).statusCode());
@@ -309,7 +310,7 @@ public final class OAuthHttpsChecks {
         var owner = new OAuthHttpsChecks(db, http);
         var ownerSeed = owner.enrollOwner(UUID.randomUUID());
         var validation = owner.distributionBearer("distributions:validate", totp(ownerSeed));
-        assertEquals(404, distributionRequest("GET", "/distributions", validation, null).statusCode());
+        assertEquals(200, distributionRequest("GET", "/distributions", validation, null).statusCode());
         assertEquals(404, distributionRequest("GET", distribution, validation, null).statusCode());
         assertEquals(404, distributionRequest("POST", distribution + "/validate", validation, null).statusCode());
         assertEquals(404, distributionRequest("POST", distribution + "/revoke", validation, null).statusCode());

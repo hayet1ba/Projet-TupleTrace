@@ -12,10 +12,10 @@ import java.util.Map;
  * {@link BigDecimal}, {@link JsonNumber} (nombre relu tel quel) et doubles (NaN et infinis
  * deviennent null, faute d'équivalent JSON).
  */
-final class JsonText {
+public final class JsonText {
     private JsonText() {}
 
-    static String write(Object value) {
+    public static String write(Object value) {
         var out = new StringBuilder();
         write(out, value);
         return out.toString();

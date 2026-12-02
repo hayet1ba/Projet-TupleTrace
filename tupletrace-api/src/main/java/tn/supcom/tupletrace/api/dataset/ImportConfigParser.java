@@ -46,7 +46,7 @@ import java.util.regex.Pattern;
  * <p>Le même schéma est construit deux fois : pour la base (modèle domain) et pour le moteur
  * (qim). Les deux appliquent leurs propres règles ; un refus de l'un ou de l'autre donne 422.
  */
-final class ImportConfigParser {
+public final class ImportConfigParser {
     static final int MAX_CONFIG_BYTES = 16 * 1024;
     static final int SCHEMA_VERSION = 1;
 
@@ -200,26 +200,37 @@ final class ImportConfigParser {
     }
 
     /** Nombre JSON gardé sous sa forme texte : il est validé puis converti sans arrondi. */
-    record JsonNumber(String text) {}
+    public record JsonNumber(String text) {}
 
     /**
      * Analyseur JSON strict et borné (RFC 8259), écrit ici pour contrôler ce que les bibliothèques
-     * laissent souvent passer : clés en double (refusées), profondeur (4), taille des chaînes (256),
-     * nombre d'éléments (64 par liste, 16 par objet).
+     * laissent souvent passer : clés en double (refusées), profondeur (4), taille des chaînes (256 par
+     * défaut), nombre d'éléments (64 par liste, 16 par objet). Partagé par les routes de distribution.
+     * Une erreur lève DatasetImportException (motif INVALID_CONFIG).
      */
-    static final class StrictJson {
+    public static final class StrictJson {
         private static final int MAX_DEPTH = 4;
-        private static final int MAX_STRING = 256;
+        private static final int DEFAULT_MAX_STRING = 256;
         private static final int MAX_ITEMS = 64;
         private static final int MAX_FIELDS = 16;
         private final String text;
+        private final int maxString;
         private int at;
 
-        StrictJson(String text) {
-            this.text = text;
+        public StrictJson(String text) {
+            this(text, DEFAULT_MAX_STRING);
         }
 
-        Object document() {
+        /** Avec une longueur maximale de chaîne différente (ex. 500 pour une finalité de destinataire). */
+        public StrictJson(String text, int maxString) {
+            if (maxString < 1) {
+                throw new IllegalArgumentException("longueur maximale invalide");
+            }
+            this.text = text;
+            this.maxString = maxString;
+        }
+
+        public Object document() {
             Object value = value(0);
             skipSpace();
             if (at != text.length()) {
@@ -335,7 +346,7 @@ final class ImportConfigParser {
                 } else {
                     out.append(c);
                 }
-                if (out.length() > MAX_STRING) {
+                if (out.length() > maxString) {
                     throw invalid("chaîne trop longue");
                 }
             }
