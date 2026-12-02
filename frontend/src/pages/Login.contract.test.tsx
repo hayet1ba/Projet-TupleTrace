@@ -73,7 +73,9 @@ describe('connexion OAuth Authorization Code + PKCE', () => {
     expect(body.get('code_verifier')).toMatch(/^[A-Za-z0-9._~-]{43,128}$/);
     expect(new Headers(init!.headers).has('Authorization')).toBe(false);
     // Rien de sensible ne reste : ni flux temporaire, ni code/state dans l'URL, ni jeton dans les stockages.
-    expect(sessionStorage.length).toBe(0);
+    // Seul le profil (rôles, nom) est gardé par onglet pour les jetons métier : jamais le jeton lui-même.
+    expect(Object.keys(sessionStorage)).toEqual(['tt.profile']);
+    expect(sessionStorage.getItem('tt.profile')).not.toMatch(/v4\.public/);
     expect(localStorage.length).toBe(0);
     expect(globalThis.location.search).toBe('');
   });

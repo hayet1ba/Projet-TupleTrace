@@ -35,6 +35,27 @@ async function purgeClientCaches() {
 
 const TRACE_HEADER = 'X-Correlation-ID';
 
+/**
+ * Le serveur émet un jeton par scope (un scope par route métier) et chaque autorisation recharge la page :
+ * le jeton précédent est perdu. On garde donc, par onglet, le seul PROFIL (rôles et nom, jamais de jeton) pour que
+ * l'interface reste cohérente après un jeton « datasets:* ». Il n'est repris que pour le même sujet (sub) ;
+ * c'est un confort d'affichage, le serveur contrôle tout.
+ */
+const PROFILE_KEY = 'tt.profile';
+interface SavedProfile { sub: string; displayName: string; roles: Role[] }
+function saveProfile(p: SavedProfile) { try { sessionStorage.setItem(PROFILE_KEY, JSON.stringify(p)); } catch { /* stockage indisponible */ } }
+function dropProfile() { try { sessionStorage.removeItem(PROFILE_KEY); } catch { /* stockage indisponible */ } }
+function loadProfile(sub: string): SavedProfile | null {
+  try {
+    const p: unknown = JSON.parse(sessionStorage.getItem(PROFILE_KEY) ?? 'null');
+    if (!p || typeof p !== 'object') return null;
+    const { sub: s, displayName, roles } = p as Partial<SavedProfile>;
+    const known = Object.values(BACKEND_ROLES);
+    if (s !== sub || typeof displayName !== 'string' || !Array.isArray(roles)) return null;
+    return { sub: s, displayName, roles: roles.filter((r): r is Role => known.includes(r)) };
+  } catch { return null; }
+}
+
 /** POST /api/oauth/token (client public, form-urlencoded, sans secret). Les messages restent génériques (SR-ERR-01). */
 async function exchangeCode(code: string, verifier: string, redirectUri: string) {
   let res: Response;
@@ -65,14 +86,14 @@ async function exchangeCode(code: string, verifier: string, redirectUri: string)
   return { token: body.access_token, scope: typeof body.scope === 'string' ? body.scope : '' };
 }
 
-export function AuthProvider({ children, initialUser }: { children: ReactNode; initialUser?: SessionUser }) {
+export function AuthProvider({ children, initialUser, initialScope = '' }: { children: ReactNode; initialUser?: SessionUser; initialScope?: string }) {
   // État en mémoire : un rechargement de page déconnecte (voulu, pas de stockage de jeton).
   const [user, setUser] = useState<SessionUser | null>(initialUser ?? null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [scope, setScope] = useState('');
+  const [scope, setScope] = useState(initialScope);
 
   const clear = useCallback((message?: string) => {
-    setAccessToken(null); setUser(null); setScope('');
+    setAccessToken(null); setUser(null); setScope(''); dropProfile();
     if (message) setNotice(message);
   }, []);
   useEffect(() => { setUnauthenticatedHandler(() => clear('Session expirée. Reconnectez-vous.')); }, [clear]);
@@ -89,13 +110,24 @@ export function AuthProvider({ children, initialUser }: { children: ReactNode; i
     const claims = decodeClaims(token);
     if (!claims) throw new ApiError('server', 200, 'Jeton reçu illisible.');
     setAccessToken(token);
-    // GET /api/auth/me -> {id, org, roles:[...]} ; exige le scope "profile". Pas de displayName côté serveur pour l'instant.
-    let me: { displayName?: string; roles?: string[] } = {};
-    try { me = await api('/auth/me'); } catch (e) { if (e instanceof ApiError && e.kind === 'unauthenticated') throw e; }
-    const roles = (me.roles ?? []).map((r) => BACKEND_ROLES[r]).filter((r): r is Role => !!r);
+    const grantedScopes = granted.split(' ').filter(Boolean);
+    let profile: SavedProfile;
+    if (grantedScopes.includes('profile')) {
+      // GET /api/auth/me -> {id, org, roles:[...]} ; exige le scope "profile".
+      let me: { displayName?: string; roles?: string[] } = {};
+      try { me = await api('/auth/me'); } catch (e) { if (e instanceof ApiError && e.kind === 'unauthenticated') throw e; }
+      const roles = (me.roles ?? []).map((r) => BACKEND_ROLES[r]).filter((r): r is Role => !!r);
+      profile = { sub: claims.sub, displayName: me.displayName ?? 'Utilisateur connecté', roles };
+      saveProfile(profile);
+    } else {
+      // Jeton métier (datasets:*, audit:read…) : /auth/me est fermé, on reprend le profil de la connexion « profile ».
+      const saved = loadProfile(claims.sub);
+      if (!saved) throw new ApiError('unauthenticated', 401, 'Connectez-vous d’abord, puis relancez l’action.');
+      profile = saved;
+    }
     setScope(granted);
     setNotice(null);
-    setUser({ id: claims.sub, displayName: me.displayName ?? 'Utilisateur connecté', roles, expiresAt: claims.exp, strongAuthAt: claims.authTime });
+    setUser({ id: claims.sub, displayName: profile.displayName, roles: profile.roles, expiresAt: claims.exp, strongAuthAt: claims.authTime });
   }, []);
 
   const loginMock = useCallback((role: Role) => { if (USE_MOCK_AUTH) setUser(MOCK_USERS[role]); }, []);
