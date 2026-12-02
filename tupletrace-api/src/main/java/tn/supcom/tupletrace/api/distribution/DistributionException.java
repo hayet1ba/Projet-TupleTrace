@@ -20,6 +20,8 @@ public final class DistributionException extends RuntimeException {
         CONFLICT(409),
         /** Corps trop gros. */
         TOO_LARGE(413),
+        /** Limiteur de validations plein : réessayer plus tard (Retry-After). */
+        TOO_MANY_REQUESTS(429),
         /** Corps qui n'est pas application/json. */
         NOT_JSON(415),
         /**

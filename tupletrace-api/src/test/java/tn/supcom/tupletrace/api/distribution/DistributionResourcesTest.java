@@ -73,10 +73,12 @@ class DistributionResourcesTest {
         assertEquals("/distributions", type.getAnnotation(Path.class).value());
         assertNotNull(type.getAnnotation(DenyAll.class));
         var routes = routes(type);
-        assertEquals(Set.of("POST ", "GET ", "GET {id}", "POST {id}/cancel"), routes.keySet(),
-                "validate et revoke viendront avec le lot 3b-2");
+        assertEquals(Set.of("POST ", "GET ", "GET {id}", "POST {id}/cancel", "POST {id}/validate", "POST {id}/revoke"),
+                routes.keySet());
         assertEquals(Set.of("GESTIONNAIRE"), roles(routes.get("POST ")));
-        assertEquals(Set.of("GESTIONNAIRE"), roles(routes.get("POST {id}/cancel")));
+        assertEquals(Set.of("GESTIONNAIRE", "PROPRIETAIRE"), roles(routes.get("POST {id}/cancel")));
+        assertEquals(Set.of("PROPRIETAIRE"), roles(routes.get("POST {id}/validate")));
+        assertEquals(Set.of("PROPRIETAIRE"), roles(routes.get("POST {id}/revoke")));
         assertEquals(Set.of("GESTIONNAIRE", "PROPRIETAIRE"), roles(routes.get("GET ")));
         assertEquals(Set.of("GESTIONNAIRE", "PROPRIETAIRE"), roles(routes.get("GET {id}")));
         for (var method : routes.values()) {
@@ -119,7 +121,11 @@ class DistributionResourcesTest {
         var detail = DistributionJson.detail(new DistributionPreparationService.Detail(distribution,
                 List.of(new PlannedRecipient(recipient.id(), recipient.userId(), recipient.email(), 3))));
         assertEquals(List.of("id", "datasetId", "datasetName", "state", "failureCode", "recipientCount", "preparedBy",
-                "preparedAt", "validatedBy", "validatedAt", "endedAt", "recipients"), List.copyOf(detail.keySet()));
+                "preparedAt", "validatedBy", "validatedAt", "endedAt", "recipients", "validation"),
+                List.copyOf(detail.keySet()));
+        assertEquals(java.util.Map.of("running", true, "lastFailure", "TIMEOUT"),
+                DistributionJson.detail(new DistributionPreparationService.Detail(distribution, List.of()),
+                        new ValidationTracker.Status(true, "TIMEOUT")).get("validation"));
         String text = JsonText.write(detail) + JsonText.write(recipientJson);
         for (var internal : new String[] {org.toString(), "organization", "version", "storage", "ttseg", "sha",
                 "key", "token"}) {

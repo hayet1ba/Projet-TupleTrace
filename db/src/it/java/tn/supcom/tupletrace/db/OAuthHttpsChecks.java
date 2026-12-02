@@ -290,8 +290,8 @@ public final class OAuthHttpsChecks {
         var org = UUID.randomUUID();
         manager.enrollManager(org);
         var recipients = manager.distributionBearer("recipients:manage", "");
-        // Lots 3b-1 and 3b-3: recipients, preparation and copies are served. An empty body is refused with 400;
-        // routes not yet served (validate, revoke) still reach REST dispatch and receive 404.
+        // Lots 3b-1, 3b-2 and 3b-3: recipients, preparation, validation, revocation and copies are served. An empty
+        // body is refused with 400; validate and revoke on an unknown distribution receive 404.
         assertEquals(200, distributionRequest("GET", "/recipients", recipients, null).statusCode());
         assertEquals(400, distributionRequest("POST", "/recipients", recipients, null).statusCode());
         assertEquals(403, distributionRequest("PUT", "/recipients", recipients, null).statusCode());

@@ -100,7 +100,7 @@ public final class SegmentedAeadStore {
      * Crée un fichier temporaire vide <em>dans le même répertoire</em> que les fichiers définitifs :
      * le renommage final reste ainsi sur le même système de fichiers, donc atomique.
      */
-    Path newTemporaryFile() throws IOException {
+    public Path newTemporaryFile() throws IOException {
         Path file = directory.resolve(".import-" + UUID.randomUUID() + ".tmp");
         if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
             return Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
@@ -109,7 +109,7 @@ public final class SegmentedAeadStore {
     }
 
     /** Renomme atomiquement le fichier temporaire en {@code <uuid>.ttseg}. */
-    Path publish(Path temporary, String storageRef) throws IOException {
+    public Path publish(Path temporary, String storageRef) throws IOException {
         Path target = resolve(storageRef);
         if (Files.exists(target)) {
             throw new IOException("Fichier de stockage déjà présent");
