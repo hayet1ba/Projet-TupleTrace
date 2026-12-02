@@ -6,6 +6,7 @@ import jakarta.annotation.security.RolesAllowed;
 import jakarta.ejb.Stateless;
 import jakarta.ejb.TransactionManagement;
 import jakarta.ejb.TransactionManagementType;
+import jakarta.inject.Inject;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.transaction.UserTransaction;
 import jakarta.ws.rs.GET;
@@ -24,18 +25,22 @@ import tn.supcom.tupletrace.api.dataset.JtaBusinessTransactions;
 
 import javax.sql.DataSource;
 import java.io.InputStream;
+import java.time.Instant;
+import java.util.Optional;
 import java.util.Set;
 
 /**
- * Distributions (BF-FP-02), lot 3b-1 : préparation, annulation et lectures.
+ * Distributions (BF-FP-02, 03, 05).
  * <ul>
- *   <li>{@code POST /api/distributions} et {@code POST /api/distributions/{id}/cancel} : scope
- *       {@code distributions:prepare}, rôle GESTIONNAIRE ;</li>
+ *   <li>{@code POST /api/distributions} : scope {@code distributions:prepare}, rôle GESTIONNAIRE ;</li>
+ *   <li>{@code POST /api/distributions/{id}/cancel} : GESTIONNAIRE avec {@code distributions:prepare}, ou
+ *       PROPRIETAIRE avec {@code distributions:validate} ;</li>
  *   <li>{@code GET /api/distributions} et {@code GET /api/distributions/{id}} : scope
- *       {@code distributions:prepare} (GESTIONNAIRE) ou {@code distributions:validate} (PROPRIETAIRE).</li>
+ *       {@code distributions:prepare} (GESTIONNAIRE) ou {@code distributions:validate} (PROPRIETAIRE) ;</li>
+ *   <li>{@code POST /api/distributions/{id}/validate} (202, asynchrone) et {@code POST /api/distributions/{id}/revoke} :
+ *       scope {@code distributions:validate}, rôle PROPRIETAIRE, MFA récente revérifiée ici.</li>
  * </ul>
- * La validation et la révocation (lot 3b-2) ne sont pas encore servies. Une distribution d'une autre
- * organisation est introuvable (404).
+ * Une distribution d'une autre organisation est introuvable (404).
  */
 @Stateless
 @TransactionManagement(TransactionManagementType.BEAN)
@@ -44,13 +49,27 @@ import java.util.Set;
 public class DistributionResource {
     private static final Set<String> PREPARE = Set.of(Responses.PREPARE_SCOPE);
     private static final Set<String> READ = Set.of(Responses.PREPARE_SCOPE, Responses.VALIDATE_SCOPE);
+    private static final Set<String> VALIDATE = Set.of(Responses.VALIDATE_SCOPE);
 
     @Resource UserTransaction transaction;
     @Resource(lookup = "java:/jdbc/TupleTraceDS") DataSource database;
+    @Inject ValidationTracker tracker;
+    @Inject ValidationEnvironment environment;
+    @Inject DistributionValidationWorker worker;
     private final DistributionPreparationService distributions = DistributionPreparationService.create();
 
     private BusinessTransactions transactions() {
         return new JtaBusinessTransactions(transaction, database);
+    }
+
+    private DistributionValidationService validations() {
+        return DistributionValidationService.create(tracker, environment::resources);
+    }
+
+    /** Le scope du jeton correspond au rôle : prepare pour GESTIONNAIRE, validate pour PROPRIETAIRE. */
+    static boolean scopeMatchesRole(String scope, boolean gestionnaire, boolean proprietaire) {
+        return (Responses.PREPARE_SCOPE.equals(scope) && gestionnaire)
+                || (Responses.VALIDATE_SCOPE.equals(scope) && proprietaire);
     }
 
     @POST
@@ -108,7 +127,8 @@ public class DistributionResource {
             return Responses.refusal(404);
         }
         try {
-            return Responses.ok(200, DistributionJson.detail(distributions.get(transactions(), who, distributionId.get())));
+            var detail = distributions.get(transactions(), who, distributionId.get());
+            return Responses.ok(200, DistributionJson.detail(detail, tracker.status(distributionId.get())));
         } catch (DistributionException refused) {
             return Responses.refusal(refused, request);
         }
@@ -116,11 +136,40 @@ public class DistributionResource {
 
     @POST
     @Path("{id}/cancel")
-    @RolesAllowed("GESTIONNAIRE")
+    @RolesAllowed({"GESTIONNAIRE", "PROPRIETAIRE"})
     @Produces(MediaType.APPLICATION_JSON)
     public Response cancel(@Context HttpServletRequest request, @PathParam("id") String id) {
         var who = Responses.identity(request);
-        if (!Responses.mayUse(who, PREPARE)) {
+        if (!Responses.mayUse(who, READ) || !scopeMatchesRole(who.oauthScope(),
+                request.isUserInRole("GESTIONNAIRE"), request.isUserInRole("PROPRIETAIRE"))) {
+            return Responses.forbidden();
+        }
+        if (request.getQueryString() != null) {
+            return Responses.refusal(400);
+        }
+        var distributionId = Responses.id(id);
+        if (distributionId.isEmpty()) {
+            return Responses.refusal(404);
+        }
+        if (tracker.isRunning(distributionId.get())) {
+            return Responses.refusal(409);
+        }
+        try {
+            var cancelled = distributions.cancel(transactions(), who, RequestCorrelation.current(request),
+                    distributionId.get());
+            return Responses.ok(200, DistributionJson.detail(cancelled));
+        } catch (DistributionException refused) {
+            return Responses.refusal(refused, request);
+        }
+    }
+
+    @POST
+    @Path("{id}/validate")
+    @RolesAllowed("PROPRIETAIRE")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response validate(@Context HttpServletRequest request, @PathParam("id") String id) {
+        var who = Responses.identity(request);
+        if (!Responses.mayUse(who, VALIDATE) || !who.hasRecentTotp(Instant.now())) {
             return Responses.forbidden();
         }
         if (request.getQueryString() != null) {
@@ -131,9 +180,41 @@ public class DistributionResource {
             return Responses.refusal(404);
         }
         try {
-            var cancelled = distributions.cancel(transactions(), who, RequestCorrelation.current(request),
+            var accepted = validations().start(transactions(), who, RequestCorrelation.current(request),
                     distributionId.get());
-            return Responses.ok(200, DistributionJson.detail(cancelled));
+            try {
+                worker.validate(accepted);
+            } catch (RuntimeException unavailable) {
+                tracker.finish(distributionId.get(), Optional.of(ValidationFailure.Code.UNAVAILABLE));
+                throw new DistributionException(DistributionException.Reason.UNAVAILABLE, "validation non lancée",
+                        unavailable);
+            }
+            var detail = distributions.get(transactions(), who, distributionId.get());
+            return Responses.ok(202, DistributionJson.detail(detail, tracker.status(distributionId.get())));
+        } catch (DistributionException refused) {
+            return Responses.refusal(refused, request);
+        }
+    }
+
+    @POST
+    @Path("{id}/revoke")
+    @RolesAllowed("PROPRIETAIRE")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response revoke(@Context HttpServletRequest request, @PathParam("id") String id) {
+        var who = Responses.identity(request);
+        if (!Responses.mayUse(who, VALIDATE) || !who.hasRecentTotp(Instant.now())) {
+            return Responses.forbidden();
+        }
+        if (request.getQueryString() != null) {
+            return Responses.refusal(400);
+        }
+        var distributionId = Responses.id(id);
+        if (distributionId.isEmpty()) {
+            return Responses.refusal(404);
+        }
+        try {
+            validations().revoke(transactions(), who, RequestCorrelation.current(request), distributionId.get());
+            return Responses.ok(200, DistributionJson.detail(distributions.get(transactions(), who, distributionId.get())));
         } catch (DistributionException refused) {
             return Responses.refusal(refused, request);
         }

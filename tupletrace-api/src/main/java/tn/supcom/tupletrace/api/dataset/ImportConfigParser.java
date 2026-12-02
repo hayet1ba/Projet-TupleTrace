@@ -69,7 +69,7 @@ public final class ImportConfigParser {
     }
 
     /** Schéma enregistré (domain) converti pour le moteur qim, rattaché au jeu {@code datasetId}. */
-    static DatasetSchema toQimSchema(DatasetSchemaDefinition definition, UUID datasetId) {
+    public static DatasetSchema toQimSchema(DatasetSchemaDefinition definition, UUID datasetId) {
         var attributes = new ArrayList<Attribute>();
         for (var column : definition.attributes()) {
             attributes.add(new Attribute(column.attributeId(), column.name(), qimType(column),

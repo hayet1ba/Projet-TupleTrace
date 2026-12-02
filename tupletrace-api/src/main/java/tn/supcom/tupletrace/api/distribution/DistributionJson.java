@@ -1,6 +1,7 @@
 package tn.supcom.tupletrace.api.distribution;
 
 import tn.supcom.tupletrace.domain.distribution.Distribution;
+import tn.supcom.tupletrace.domain.distribution.DistributionState;
 import tn.supcom.tupletrace.domain.distribution.PlannedRecipient;
 import tn.supcom.tupletrace.domain.distribution.Recipient;
 import tn.supcom.tupletrace.domain.distribution.RecipientCopy;
@@ -89,8 +90,29 @@ final class DistributionJson {
         return body;
     }
 
-    /** Le résumé, plus {@code recipients: [{recipientId, userId, email, quota}]}. */
+    /** Détail sans validation en cours (préparation, annulation). */
     static Map<String, Object> detail(DistributionPreparationService.Detail detail) {
+        return detail(detail, new ValidationTracker.Status(false, null));
+    }
+
+    /**
+     * Le résumé, plus {@code recipients: [{recipientId, userId, email, quota}]}, plus
+     * {@code validation: {running, lastFailure}} pour une distribution PENDING ({@code null} sinon).
+     */
+    static Map<String, Object> detail(DistributionPreparationService.Detail detail, ValidationTracker.Status status) {
+        var body = detailWithoutValidation(detail);
+        if (detail.distribution().state() == DistributionState.PENDING) {
+            var validation = new LinkedHashMap<String, Object>();
+            validation.put("running", status.running());
+            validation.put("lastFailure", status.lastFailure());
+            body.put("validation", validation);
+        } else {
+            body.put("validation", null);
+        }
+        return body;
+    }
+
+    private static Map<String, Object> detailWithoutValidation(DistributionPreparationService.Detail detail) {
         var body = summary(detail.distribution());
         var planned = new ArrayList<Map<String, Object>>(detail.recipients().size());
         for (PlannedRecipient recipient : detail.recipients()) {

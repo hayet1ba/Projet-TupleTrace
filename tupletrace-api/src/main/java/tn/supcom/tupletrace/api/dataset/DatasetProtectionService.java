@@ -65,7 +65,7 @@ public final class DatasetProtectionService {
     static final int SCHEME_VERSION = 1;
 
     /** Refus du moteur qui ne dépendent que du contenu et du schéma : réessayer donnerait le même refus. */
-    static final Set<MarkingRefusedException.Code> DETERMINISTIC = EnumSet.of(
+    public static final Set<MarkingRefusedException.Code> DETERMINISTIC = EnumSet.of(
             MarkingRefusedException.Code.NO_ELIGIBLE_COLUMN, MarkingRefusedException.Code.PRECISION_EXCEEDED,
             MarkingRefusedException.Code.TOLERANCE_EXCEEDED, MarkingRefusedException.Code.TYPE_MISMATCH,
             MarkingRefusedException.Code.SCHEMA_MISMATCH);
