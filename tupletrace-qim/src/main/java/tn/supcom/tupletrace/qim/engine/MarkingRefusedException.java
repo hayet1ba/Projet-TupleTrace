@@ -13,7 +13,13 @@ public final class MarkingRefusedException extends RuntimeException {
         PRECISION_EXCEEDED,
         TOLERANCE_EXCEEDED,
         /** Le fichier source n'a pas les mêmes octets aux deux passes : la copie doit être jetée. */
-        SOURCE_CHANGED
+        SOURCE_CHANGED,
+        /**
+         * Individualisation : une cellule du filigrane de la source n'a pas la parité attendue. La
+         * source n'est pas une version protégée par cette clé (mauvaise clé, mauvaise version de
+         * clé ou fichier altéré) : aucune copie n'est produite. C'est une erreur d'intégrité.
+         */
+        SOURCE_NOT_PROTECTED
     }
 
     private final Code code;

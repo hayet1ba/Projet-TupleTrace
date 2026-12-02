@@ -53,6 +53,21 @@ public final class MarkingKey implements AutoCloseable {
      */
     byte[] subkey(KeyUsage usage, UUID datasetId, int schemaVersion) {
         Objects.requireNonNull(usage, "usage");
+        return derive(usage, datasetId, schemaVersion, null);
+    }
+
+    /**
+     * Sous-clé d'empreinte d'une copie, Ki = HKDF-SHA-256(Km, info), avec
+     * info = "TupleTrace-QIM/1" || 0x00 || "fp" || 0x00 || id_jeu (16) || version (4) || id_copie (16)
+     * (SR-CON-05). La longueur de l'info (56 octets contre 40) la distingue de toute sous-clé sans copie.
+     * L'appelant efface le tableau rendu dès qu'il l'a utilisé ; Ki n'est jamais stockée.
+     */
+    byte[] copySubkey(UUID datasetId, int schemaVersion, UUID copyId) {
+        Objects.requireNonNull(copyId, "id_copie");
+        return derive(KeyUsage.FINGERPRINT, datasetId, schemaVersion, copyId);
+    }
+
+    private byte[] derive(KeyUsage usage, UUID datasetId, int schemaVersion, UUID copyId) {
         Objects.requireNonNull(datasetId, "id_jeu");
         synchronized (this) {
             if (closed) {
@@ -63,11 +78,14 @@ public final class MarkingKey implements AutoCloseable {
             info.write(0);
             info.writeBytes(usage.label().getBytes(StandardCharsets.US_ASCII));
             info.write(0);
-            info.writeBytes(ByteBuffer.allocate(20)
+            var context = ByteBuffer.allocate(copyId == null ? 20 : 36)
                     .putLong(datasetId.getMostSignificantBits())
                     .putLong(datasetId.getLeastSignificantBits())
-                    .putInt(schemaVersion)
-                    .array());
+                    .putInt(schemaVersion);
+            if (copyId != null) {
+                context.putLong(copyId.getMostSignificantBits()).putLong(copyId.getLeastSignificantBits());
+            }
+            info.writeBytes(context.array());
             return Hkdf.derive(master, null, info.toByteArray(), LENGTH);
         }
     }

@@ -6,6 +6,7 @@ import tn.supcom.tupletrace.qim.canonical.CanonicalTuple;
 import tn.supcom.tupletrace.qim.canonical.CanonicalValue;
 import tn.supcom.tupletrace.qim.ingest.CsvRejectedException.Code;
 import tn.supcom.tupletrace.qim.schema.Attribute;
+import tn.supcom.tupletrace.qim.schema.AttributeType;
 import tn.supcom.tupletrace.qim.schema.DatasetSchema;
 import tn.supcom.tupletrace.qim.schema.Role;
 
@@ -30,7 +31,13 @@ import java.util.function.Consumer;
  *   <li>pk vide ou illisible, ligne mal formée : ligne ignorée et comptée ;</li>
  *   <li>pk répétée : la ligne est remise marquée {@code repeatedKey} ; l'appelant écarte toutes
  *       les lignes de cette pk, première occurrence comprise ;</li>
- *   <li>nombre bruité (plus de décimales que le type) : accepté tel quel.</li>
+ *   <li>nombre bruité (plus de décimales que le type) : accepté tel quel ;</li>
+ *   <li>en-têtes et valeurs CLE de type TEXT ou CATEGORY : l'apostrophe de neutralisation des
+ *       copies sortantes est retirée ({@link CsvFormulas#restore}, SR-INT-03). Si un adversaire a
+ *       retiré lui-même ces apostrophes, les lignes dont la valeur d'origine commençait par une
+ *       apostrophe ne sont plus reconnues : elles sont perdues ou ne comptent que comme du bruit,
+ *       jamais comme une attribution forcée. Une version PROTECTED, jamais neutralisée, ne doit
+ *       pas être relue par ce lecteur si une clé texte y commence par une apostrophe.</li>
  * </ul>
  */
 public final class SuspectCsvReader {
@@ -62,8 +69,9 @@ public final class SuspectCsvReader {
             if (name == null || name.isBlank()) {
                 continue;
             }
-            ambiguous |= !seen.add(key(name));
-            byPosition[position] = attributesByName.get(key(name));
+            var fileKey = HeaderMapping.suspectKey(name);
+            ambiguous |= !seen.add(fileKey);
+            byPosition[position] = attributesByName.get(fileKey);
         }
         boolean keysPresent = schema.keyAttributes().stream().allMatch(k -> seen.contains(key(k.name())));
         if (!keysPresent || ambiguous) {
@@ -128,7 +136,7 @@ public final class SuspectCsvReader {
             if (attribute.role() == Role.CLE) {
                 CanonicalValue value;
                 try {
-                    value = parser.parse(fields.get(position), attribute.type(), lineNumber);
+                    value = parser.parse(keyField(fields.get(position), attribute), attribute.type(), lineNumber);
                 } catch (CsvRejectedException unreadableKey) {
                     return null;
                 }
@@ -150,6 +158,13 @@ public final class SuspectCsvReader {
         } catch (CanonicalException unusableKey) {
             return null;
         }
+    }
+
+    /** Champ CLE textuel : on retire l'apostrophe de neutralisation des copies sortantes. */
+    private static String keyField(String raw, Attribute attribute) {
+        boolean textual = attribute.type() instanceof AttributeType.TextType
+                || attribute.type() instanceof AttributeType.CategoryType;
+        return raw != null && textual ? CsvFormulas.restore(raw) : raw;
     }
 
     private static String key(String name) {
