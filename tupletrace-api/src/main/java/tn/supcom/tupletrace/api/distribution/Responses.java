@@ -16,6 +16,7 @@ final class Responses {
     static final String RECIPIENTS_SCOPE = "recipients:manage";
     static final String PREPARE_SCOPE = "distributions:prepare";
     static final String VALIDATE_SCOPE = "distributions:validate";
+    static final String COPIES_SCOPE = "copies:download";
     static final String RETRY_AFTER_SECONDS = "30";
     private static final System.Logger LOG = System.getLogger(Responses.class.getName());
 
