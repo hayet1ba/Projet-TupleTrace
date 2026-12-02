@@ -60,6 +60,16 @@ final class HeaderMapping {
         return byPosition[position];
     }
 
+    /**
+     * Forme de comparaison d'un nom de colonne lu dans un <b>extrait suspect</b> : on retire d'abord
+     * l'apostrophe de neutralisation ({@link CsvFormulas#restore}), puisque les copies sortantes ont
+     * leurs en-têtes neutralisés. L'import strict n'utilise pas cette forme : la version PROTECTED
+     * et les fichiers importés ne sont jamais neutralisés.
+     */
+    static String suspectKey(String name) {
+        return key(CsvFormulas.restore(name));
+    }
+
     /** Forme de comparaison d'un nom de colonne : NFC, sans espaces entourants, en minuscules. */
     static String key(String name) {
         return Normalizer.normalize(name, Normalizer.Form.NFC).strip().toLowerCase(Locale.ROOT);

@@ -9,6 +9,7 @@ import tn.supcom.tupletrace.qim.canonical.CanonicalValue.IntegerValue;
 import tn.supcom.tupletrace.qim.canonical.CanonicalValue.NullValue;
 import tn.supcom.tupletrace.qim.canonical.CanonicalValue.TextValue;
 import tn.supcom.tupletrace.qim.ingest.CsvFormat;
+import tn.supcom.tupletrace.qim.ingest.CsvFormulas;
 import tn.supcom.tupletrace.qim.schema.Attribute;
 import tn.supcom.tupletrace.qim.schema.DatasetSchema;
 
@@ -27,22 +28,42 @@ import java.util.Objects;
  * Les colonnes sont écrites dans l'ordre des attributeId ; une valeur absente donne un champ vide
  * et une chaîne vide donne {@code ""}, pour que la relecture redonne exactement les mêmes tuples.
  *
+ * <p>Avec {@link Formulas#NEUTRALIZE} (copies remises à un destinataire, SR-INT-03), les en-têtes
+ * et les colonnes TEXT et CATEGORY sont neutralisés par la règle réversible de {@link CsvFormulas}
+ * et un champ neutralisé est toujours entre guillemets. Les nombres et les dates ne sont jamais
+ * touchés. Par défaut ({@link Formulas#KEEP}), rien n'est neutralisé : c'est le cas de la version
+ * PROTECTED stockée, qui doit se relire à l'identique.
+ *
  * <p>La sortie est mise en tampon : appeler {@link #flush()} à la fin. Le flux sous-jacent
  * n'est pas fermé par cette classe.
  */
 public final class CsvWriter {
+    /** Traitement des formules dans les champs textuels. */
+    public enum Formulas {
+        /** Écriture exacte, sans neutralisation (version PROTECTED stockée). */
+        KEEP,
+        /** Neutralisation des en-têtes et des colonnes TEXT et CATEGORY (copies sortantes). */
+        NEUTRALIZE
+    }
+
     private final Writer out;
     private final DatasetSchema schema;
     private final CsvFormat format;
     private final List<Attribute> columns;
+    private final boolean neutralize;
     private boolean headerWritten;
 
-    @SuppressWarnings("resource") // le flux appartient à l'appelant : on ne le ferme pas, on le vide (flush)
     public CsvWriter(OutputStream out, DatasetSchema schema, CsvFormat format) {
+        this(out, schema, format, Formulas.KEEP);
+    }
+
+    @SuppressWarnings("resource") // le flux appartient à l'appelant : on ne le ferme pas, on le vide (flush)
+    public CsvWriter(OutputStream out, DatasetSchema schema, CsvFormat format, Formulas formulas) {
         this.out = new BufferedWriter(new OutputStreamWriter(Objects.requireNonNull(out), StandardCharsets.UTF_8));
         this.schema = Objects.requireNonNull(schema);
         this.format = Objects.requireNonNull(format);
         this.columns = schema.attributes();
+        this.neutralize = Objects.requireNonNull(formulas) == Formulas.NEUTRALIZE;
     }
 
     public void write(CanonicalTuple tuple) throws IOException {
@@ -84,7 +105,7 @@ public final class CsvWriter {
             if (i > 0) {
                 header.append(format.fieldSeparator());
             }
-            header.append(text(columns.get(i).name()));
+            header.append(textual(columns.get(i).name()));
         }
         out.write(header.append('\n').toString());
         headerWritten = true;
@@ -97,16 +118,29 @@ public final class CsvWriter {
             case DecimalValue decimal -> decimal.toBigDecimal().toPlainString()
                     .replace('.', format.decimalSeparator());
             case DateValue date -> LocalDate.ofEpochDay(date.epochDay()).toString();
-            case TextValue text -> text(text.value());
-            case CategoryValue category -> text(category.code());
+            case TextValue text -> textual(text.value());
+            case CategoryValue category -> textual(category.code());
         };
+    }
+
+    /** Champ textuel (en-tête, TEXT, CATEGORY) : neutralisé si demandé et nécessaire. */
+    private String textual(String value) {
+        if (neutralize && CsvFormulas.needsPrefix(value)) {
+            requireSingleLine(value);
+            return '"' + CsvFormulas.neutralize(value).replace("\"", "\"\"") + '"';
+        }
+        return text(value);
+    }
+
+    private static void requireSingleLine(String value) {
+        if (value.indexOf('\n') >= 0) {
+            throw new IllegalArgumentException("un champ ne peut pas contenir de saut de ligne");
+        }
     }
 
     /** Guillemets si nécessaire ; une chaîne vide est toujours guillemetée pour la distinguer de l'absence. */
     private String text(String value) {
-        if (value.indexOf('\n') >= 0) {
-            throw new IllegalArgumentException("un champ ne peut pas contenir de saut de ligne");
-        }
+        requireSingleLine(value);
         boolean quote = value.isEmpty()
                 || value.indexOf(format.fieldSeparator()) >= 0
                 || value.indexOf('"') >= 0

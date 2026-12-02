@@ -13,7 +13,14 @@ public enum KeyUsage {
     /** Colonne qui porte le bit. */
     COLUMN("col"),
     /** Bit du filigrane, identique sur toutes les copies. */
-    WATERMARK("wm");
+    WATERMARK("wm"),
+    /**
+     * Code d'empreinte d'une copie : la sous-clé Ki est dérivée avec l'id de la copie en plus
+     * ({@link MarkingKey#copySubkey}), jamais stockée.
+     */
+    FINGERPRINT("fp"),
+    /** Position, dans le code de 64 bits, du bit porté par une ligne de la couche FINGERPRINT. */
+    FINGERPRINT_POSITION("fppos");
 
     private final String label;
 

@@ -1,7 +1,10 @@
 package tn.supcom.tupletrace.qim;
 
+import tn.supcom.tupletrace.qim.detect.CopyIdentification;
+import tn.supcom.tupletrace.qim.detect.CopyIdentifier;
 import tn.supcom.tupletrace.qim.detect.DetectionResult;
 import tn.supcom.tupletrace.qim.detect.WatermarkDetector;
+import tn.supcom.tupletrace.qim.engine.FingerprintEngine;
 import tn.supcom.tupletrace.qim.engine.MarkingEngine;
 import tn.supcom.tupletrace.qim.engine.MarkingKey;
 import tn.supcom.tupletrace.qim.engine.MarkingParameters;
@@ -21,15 +24,19 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.DigestInputStream;
+import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 /**
- * Point d'entrée du moteur : importer un CSV, le protéger par filigrane, produire la copie
- * marquée, puis rechercher la marque dans un extrait suspect. Java pur : aucune base, aucun
+ * Point d'entrée du moteur : importer un CSV, le protéger par filigrane, individualiser une copie
+ * par destinataire (empreinte), puis rechercher la marque et identifier la copie dans un extrait
+ * suspect. Java pur : aucune base, aucun
  * réseau, aucune API REST ; les clés sont fournies par l'appelant.
  *
  * <h2>Deux passes : échec fermé</h2>
@@ -42,6 +49,10 @@ import java.util.function.Consumer;
  * Le SHA-256 des octets lus est comparé entre les deux passes : si le fichier a changé entre-temps,
  * {@link MarkingRefusedException.Code#SOURCE_CHANGED} est levée. Dans ce cas seulement, des octets
  * ont pu être écrits : comme pour toute exception de {@code protect}, l'appelant doit jeter la sortie.
+ *
+ * <p>{@code individualize} suit exactement le même schéma en deux passes, à partir de la version
+ * PROTECTED : la passe 1 vérifie aussi le filigrane de la source
+ * ({@link MarkingRefusedException.Code#SOURCE_NOT_PROTECTED}).
  */
 public final class TupleTraceEngine {
     /** Source qui peut être ouverte deux fois (un fichier, typiquement). */
@@ -55,6 +66,14 @@ public final class TupleTraceEngine {
      * @param sourceSha256 SHA-256 des octets du fichier source lu
      */
     public record Protection(QualityReport quality, String sourceSha256) {}
+
+    /**
+     * @param quality      rapport de l'empreinte : {@code markedCells} compte les cellules d'empreinte,
+     *                     les écarts sont mesurés par rapport à la version PROTECTED
+     * @param sourceSha256 SHA-256 des octets de la version PROTECTED lue
+     * @param copySha256   SHA-256 des octets de la copie effectivement écrits (SR-INT-04)
+     */
+    public record Individualization(QualityReport quality, String sourceSha256, String copySha256) {}
 
     private final DatasetSchema schema;
     private final CsvFormat format;
@@ -102,6 +121,61 @@ public final class TupleTraceEngine {
             throw new MarkingRefusedException(MarkingRefusedException.Code.SOURCE_CHANGED, 0);
         }
         return new Protection(engine.report(), secondDigest);
+    }
+
+    public Individualization individualize(Path protectedSource, MarkingKey key, UUID copyId, OutputStream copy)
+            throws IOException {
+        Objects.requireNonNull(protectedSource, "source");
+        return individualize(() -> Files.newInputStream(protectedSource), key, copyId, copy);
+    }
+
+    /**
+     * Copie individualisée de la version PROTECTED pour la copie {@code copyId}, avec la même clé Km
+     * que la protection. La copie est écrite avec les formules neutralisées (SR-INT-03). En cas
+     * d'exception, l'appelant doit jeter la sortie (seul SOURCE_CHANGED peut survenir après écriture).
+     */
+    public Individualization individualize(Source protectedSource, MarkingKey key, UUID copyId, OutputStream copy)
+            throws IOException {
+        Objects.requireNonNull(protectedSource, "source");
+        Objects.requireNonNull(key, "clé");
+        Objects.requireNonNull(copyId, "id_copie");
+        Objects.requireNonNull(copy, "sortie");
+
+        // Passe 1 : tout valider, vérifier le filigrane de la source et marquer à blanc, sans rien écrire.
+        var dryRun = new FingerprintEngine(key, schema, parameters, copyId);
+        var firstDigest = readAll(protectedSource, dryRun::individualize);
+
+        // Passe 2 : le même calcul, écrit et haché au fil de l'écriture.
+        var engine = new FingerprintEngine(key, schema, parameters, copyId);
+        var hashed = new DigestOutputStream(copy, sha256());
+        var writer = new CsvWriter(hashed, schema, format, CsvWriter.Formulas.NEUTRALIZE);
+        String secondDigest;
+        try {
+            secondDigest = readAll(protectedSource, batch -> {
+                try {
+                    writer.writeAll(engine.individualize(batch).tuples());
+                } catch (IOException writeFailure) {
+                    throw new UncheckedIOException(writeFailure);
+                }
+            });
+        } catch (UncheckedIOException writeFailure) {
+            throw writeFailure.getCause();
+        }
+        writer.flush();
+        if (!firstDigest.equals(secondDigest)) {
+            throw new MarkingRefusedException(MarkingRefusedException.Code.SOURCE_CHANGED, 0);
+        }
+        return new Individualization(engine.report(), secondDigest,
+                HexFormat.of().formatHex(hashed.getMessageDigest().digest()));
+    }
+
+    /**
+     * Identifie la copie d'origine d'un extrait suspect parmi les copies candidates du registre
+     * (au plus 30), par vote par bit puis test binomial au seuil α/N.
+     */
+    public CopyIdentification identify(InputStream suspect, MarkingKey key, List<UUID> candidateCopies)
+            throws IOException {
+        return new CopyIdentifier(key, schema, parameters).identify(suspect, format, limits, candidateCopies);
     }
 
     /** Recherche le filigrane de cette clé dans un extrait suspect, au même format. */
