@@ -17,7 +17,7 @@ export default function Recipients() {
     e.preventDefault();
     setError(null);
     const id = userId.trim().toLowerCase();
-    if (!UUID.test(id)) return setError('Saisissez l’identifiant du compte destinataire.');
+    if (!UUID.test(id)) return setError('Identifiant invalide. Format attendu (UUID) : 0f8c1a2b-1111-4222-8333-944455556666.');
     if (!purpose.trim() || purpose.length > 500) return setError('La finalité doit contenir de 1 à 500 caractères.');
     const end = new Date(`${until}T23:59:59Z`);
     if (!until || Number.isNaN(end.getTime()) || end.getTime() <= Date.now()) return setError('Choisissez une date de fin dans le futur.');

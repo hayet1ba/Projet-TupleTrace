@@ -49,20 +49,23 @@ function DatasetView() {
   const { id = '' } = useParams();
   const { data, error, loading, reload } = useAsync(() => getDataset(id));
   const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const { hasScope, startLogin } = useAuth();
 
   async function protect() {
-    setMsg(null);
+    setMsg(null); setBusy(true);
     try {
       // Pas de jeton datasets:protect : autorisation dédiée, puis retour sur cette page (écran de confirmation).
       if (!hasScope('datasets:protect')) return await startLogin(['datasets:protect'], `/datasets/${id}`);
       await protectDataset(id); reload();
     } catch (e) { setMsg(errorMessage(e)); }
+    finally { setBusy(false); }
   }
   return (
     <section>
       <h1>{data?.name ?? 'Jeu de données'}</h1>
-      <Status loading={loading} error={error} />
+      <p><Link to="/datasets">Retour à mes jeux de données</Link></p>
+      <Status loading={loading} error={error} onRetry={reload} />
       {data && (
         <div className="card">
           <p>Version {data.version} · {data.rows} lignes · Statut : <strong>{DATASET_LABEL[data.status]}</strong></p>
@@ -70,7 +73,7 @@ function DatasetView() {
           {data.status === 'IMPORTED' && (
             <>
               <p>La protection insère le filigrane. Elle demande une autorisation dédiée avec votre second facteur : vous serez redirigé, puis ramené ici pour confirmer.</p>
-              <button onClick={() => void protect()}>Protéger</button>
+              <button disabled={busy} onClick={() => void protect()}>{busy ? 'Protection en cours…' : 'Protéger'}</button>
             </>
           )}
           {data.status === 'PROTECTED' && <p>Ce jeu est protégé. Vous pouvez préparer une distribution.</p>}

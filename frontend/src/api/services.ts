@@ -1,7 +1,7 @@
 // Une seule couche d'accès : mocks si VITE_USE_MOCKS=true, vraies routes du recueil (§3) sinon.
 import { buildImportConfig } from '../lib/importConfig';
 import type { Account, AuditEvent, ColumnConfig, Dataset, Distribution, DistributionDetail, DownloadLink, InvestigationResult, MyCopy, Recipient, RecipientPlan } from './types';
-import { api, apiBlob } from './client';
+import { ApiError, api, apiBlob } from './client';
 import { MOCK_DATASETS, USE_MOCKS, USE_MOCK_AUTH } from '../mocks/data';
 import type { CsvDraft } from '../lib/csv';
 
@@ -12,8 +12,12 @@ let distributions: Distribution[] = [];
 let seq = 100;
 
 export const listDatasets = (): Promise<Dataset[]> => USE_MOCKS ? ok(datasets) : api('/datasets');
-export const getDataset = async (id: string): Promise<Dataset> =>
-  USE_MOCKS ? ok(datasets.find((d) => d.id === id)!) : api(`/datasets/${id}`);
+export const getDataset = async (id: string): Promise<Dataset> => {
+  if (!USE_MOCKS) return api(`/datasets/${encodeURIComponent(id)}`);
+  const found = datasets.find((d) => d.id === id);
+  if (!found) throw new ApiError('not_found', 404, 'Ressource introuvable.');
+  return ok(found);
+};
 
 export async function createDataset(draft: CsvDraft, pk: string, columns: ColumnConfig[]): Promise<Dataset> {
   if (USE_MOCKS) {

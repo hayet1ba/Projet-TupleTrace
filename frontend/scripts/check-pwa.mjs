@@ -34,6 +34,17 @@ if (existsSync(join(dist, 'sw.js'))) {
   if (!/api/.test(sw)) fail('sw.js : la liste de refus /api semble absente du repli de navigation');
 }
 
+if (existsSync(join(dist, 'sw.js'))) {
+  // Aucune stratégie de cache à l'exécution : seul le précache du shell est permis.
+  if (/NetworkFirst|CacheFirst|StaleWhileRevalidate/.test(read('sw.js'))) fail('sw.js : stratégie de cache à l’exécution présente');
+}
+if (existsSync(join(dist, 'index.html'))) {
+  // La CSP (script-src 'self') interdit tout script en ligne.
+  for (const [, attrs, body] of read('index.html').matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) {
+    if (!/\ssrc=/.test(attrs) || body.trim()) fail('index.html : script en ligne incompatible avec la CSP');
+  }
+}
+
 // Aucun jeton ou stockage persistant de jeton dans le code livré.
 function walk(dir) {
   return readdirSync(dir).flatMap((n) => {
@@ -42,8 +53,12 @@ function walk(dir) {
   });
 }
 const js = walk(dist).filter((f) => f.endsWith('.js') && !f.endsWith('sw.js') && !/workbox/.test(f));
+for (const f of walk(dist)) {
+  if (f.endsWith('.map')) fail(`${f.slice(dist.length)} : carte des sources livrée`);
+}
 for (const f of js) {
   const code = readFileSync(f, 'utf8');
+  if (/v4\.public\.[A-Za-z0-9_-]{40,}/.test(code)) fail(`${f.slice(dist.length)} : jeton PASETO embarqué`);
   if (/localStorage\.setItem|indexedDB\.open/.test(code)) fail(`${f.slice(dist.length)} : écriture dans localStorage/IndexedDB`);
   if (noMocks && /mesures_capteurs_demo|\(démo\)/.test(code)) fail(`${f.slice(dist.length)} : données simulées présentes dans un build « sans mocks »`);
 }

@@ -18,6 +18,11 @@ export default function Investigations() {
     const bad = f ? checkFile(f) : null;
     setError(bad); setFile(bad ? null : f); setResult(null);
   }
+  async function report(id: string) {
+    setError(null);
+    try { saveBlob(await downloadReport(id), 'rapport-investigation.pdf'); }
+    catch (e) { setError(errorMessage(e)); }
+  }
   async function run() {
     if (!file) return;
     setBusy(true); setError(null);
@@ -35,7 +40,7 @@ export default function Investigations() {
       {result && <VerdictCard r={result} />}
       {result && (USE_MOCKS
         ? <p className="hint">Le rapport signé n’existe pas en mode simulé.</p>
-        : <button onClick={() => void downloadReport(result.id).then((b) => saveBlob(b, 'rapport-investigation.pdf'))}>Télécharger le rapport signé</button>)}
+        : <button onClick={() => void report(result.id)}>Télécharger le rapport signé</button>)}
     </section>
   );
 }

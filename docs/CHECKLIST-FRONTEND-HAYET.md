@@ -81,6 +81,8 @@ Légende : 🟢 présent dans le code, à qualifier · 🟠 partiel · 🔴 non 
 - [ ] 409 (déjà protégé), 422 (fichier refusé), 429, 503
 - [ ] Mesurer le nombre de saisies mot de passe + TOTP pour importer, lister et protéger (voir `frontend/docs/CONTRAT-API.md`)
 
+- [x] Lot 4 : boutons bloqués pendant l'envoi, retour à la liste, jeu introuvable, tableau défilant
+
 ### 3.6 Distribution (lot 2 proposé)
 - Constats : le formulaire envoie des e-mails, le serveur attend `{datasetId, recipients:[{recipientId, quota}]}`. La liste lit `d.recipients.length`, absent des résumés (`recipientCount`) : l'écran planterait.
 - [ ] ⛔ Yosr / Chaima : le GESTIONNAIRE ne peut pas lister les jeux protégés (`GET /api/datasets` est réservé au PROPRIETAIRE)
@@ -121,7 +123,7 @@ Les constats ci-dessus décrivent le code avant le lot 3.
 - [ ] 404 : message uniforme
 - [ ] 503 et 429 : `Retry-After`. `OAuthCors` ne l'expose pas : illisible entre deux origines (à corriger avec Cheima)
 - [ ] Les erreurs OAuth (`{"error": …}`) restent traitées à part
-- [ ] Ajouter une limite d'erreur React (`ErrorBoundary`) contre l'écran blanc
+- [x] Lot 4 : `ErrorBoundary`, bouton « Réessayer » (datasets, administration), erreur du rapport d'investigation traitée
 
 ## 4. Sécurité
 
@@ -139,6 +141,9 @@ Les constats ci-dessus décrivent le code avant le lot 3.
 | ☐ | HSTS | Posé sur le port 443 seulement | `curl -sI` en production |
 | ☐ | Le serveur reste l'autorité | À prouver | Appels directs avec mauvais rôle ou scope : 403 |
 
+- [x] Lot 4 : `security.test.ts` (stockages, console, HTML injecté, styles en ligne) et contrôles ajoutés à `check-pwa.mjs`
+- [ ] Lot 4 : `npm test`, `npm run build`, `npm run check:pwa`
+
 ## 5. Domaines
 - [ ] `VITE_API_BASE` correct en dev et en prod
 - [ ] `TT_OAUTH_CALLBACKS` : URI exactes ; aucune URI `dev.` en production
@@ -149,7 +154,7 @@ Les constats ci-dessus décrivent le code avant le lot 3.
 - [ ] Déplacer le focus et changer le titre du document à chaque navigation
 - [ ] Étendre les tests `axe` à tous les écrans
 - [ ] Contrastes en thème clair et sombre
-- [ ] Envelopper les tableaux de `Datasets`, `Distributions` et `Admin` dans `.scroll`
+- [x] Tableaux de `Datasets`, `Distributions` et `Admin` dans `.scroll`
 - [ ] Essais à 360 px, 768 px et 1280 px
 
 ## 7. Intégration continue
@@ -187,3 +192,4 @@ Les constats ci-dessus décrivent le code avant le lot 3.
 | 05/12/2026 | Lot 1 écrit | `npm test` à exécuter | |
 | 05/12/2026 | Lot 2 écrit (codes de secours) | `npm test` à exécuter | |
 | 05/12/2026 | Lot 3 écrit (distributions) | `npm test` à exécuter | |
+| 05/12/2026 | Lot 4 écrit (datasets, erreurs, PWA) | `npm test` à exécuter | |
