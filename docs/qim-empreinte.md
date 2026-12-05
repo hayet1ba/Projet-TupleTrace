@@ -142,7 +142,7 @@ On compare 1 020 identifiants qui ne sont pas la source à un extrait de 20 % d'
   - supprimer une colonne n'efface qu'une partie des positions.
 - **Taille du code** : 64 bits, avec une redondance d'environ 104 cellules par bit sur 100 000 lignes. Une identification est un indice technique, jamais une preuve de responsabilité.
 - **Forge (P4)** : fabriquer l'empreinte d'un tiers exige Km.
-- **Sceau** : la couche SEAL reste vide pour l'instant.
+- **Sceau** : la couche SEAL porte le sceau d'intégrité quand la capacité le permet (voir [qim-sceau.md](qim-sceau.md)) ; l'individualisation ne la modifie pas.
 
 ## 5. Mesures (poste de développement, indicatives)
 
