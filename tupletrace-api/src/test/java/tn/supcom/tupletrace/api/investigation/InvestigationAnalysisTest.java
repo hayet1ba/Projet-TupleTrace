@@ -22,7 +22,7 @@ class InvestigationAnalysisTest {
 
     private static InvestigationTarget target() {
         return new InvestigationTarget(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
-                UUID.randomUUID(), 2, 1, 1, 1, 5, Instant.EPOCH);
+                UUID.randomUUID(), 2, 1, 1, 1, 5, Instant.EPOCH, new byte[32]);
     }
 
     private static DetectionResult result(Verdict verdict, double log10P, DetectionResult.Reason reason) {

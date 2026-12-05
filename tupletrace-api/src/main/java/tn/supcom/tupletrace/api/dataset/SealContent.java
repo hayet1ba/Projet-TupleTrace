@@ -93,7 +93,7 @@ public final class SealContent {
     private SealContent() {}
 
     /** Construit et signe le contenu ; la signature est vérifiée avec la clé publique avant d'être rendue. */
-    static byte[] build(UUID datasetId, UUID organization, byte[] originalSha256, Instant sealedAt, UUID keyId,
+    public static byte[] build(UUID datasetId, UUID organization, byte[] originalSha256, Instant sealedAt, UUID keyId,
                         PrivateKey privateKey, PublicKey publicKey) throws GeneralSecurityException {
         Objects.requireNonNull(datasetId, "jeu");
         Objects.requireNonNull(organization, "organisation");

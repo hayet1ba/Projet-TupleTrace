@@ -35,13 +35,16 @@ final class InvestigationReport {
                     + "en dessous de 20 bits lus, aucune conclusion.",
             "Identification : un innocent n'est désigné qu'avec une probabilité au plus 1e-3 par enquête "
                     + "(seuil 1e-3 / N pour N copies candidates) ; un mélange de copies donne un résultat indéterminé.",
-            "Les lignes dont la clé apparaît plusieurs fois dans l'extrait sont écartées du calcul.");
+            "Les lignes dont la clé apparaît plusieurs fois dans l'extrait sont écartées du calcul.",
+            "Le sceau caché, quand il est retrouvé, atteste l'origine du jeu (organisation, original, date, clé) ; "
+                    + "il ne désigne aucun destinataire et ne prouve pas que chaque cellule est intacte.");
 
     private InvestigationReport() {}
 
     static Map<String, Object> build(UUID investigationId, UUID organization, UUID dataset, UUID investigator,
                                      Instant createdAt, String extractSha256, long extractBytes,
-                                     List<Detection> detections, Attribution attribution, Outcome outcome) {
+                                     List<Detection> detections, Attribution attribution, SealCheck seal,
+                                     Outcome outcome) {
         var report = new LinkedHashMap<String, Object>();
         report.put("format", FORMAT);
         report.put("investigationId", investigationId.toString());
@@ -54,6 +57,7 @@ final class InvestigationReport {
         report.put("reasons", new ArrayList<Object>(outcome.reasons()));
         report.put("detection", detection(detections));
         report.put("identification", attribution == null ? null : identification(attribution));
+        report.put("seal", seal == null ? null : seal(seal));
         report.put("limits", new ArrayList<Object>(LIMITS));
         return report;
     }
@@ -141,6 +145,37 @@ final class InvestigationReport {
                             "signatureVerified", attribution.registryVerified(),
                             "corrected", copy.corrected())));
         }
+        return item;
+    }
+
+    /** Section « sceau » : lecture, puis champs du sceau comparés à la base (BF-STG-02). */
+    private static Map<String, Object> seal(SealCheck seal) {
+        var item = new LinkedHashMap<String, Object>();
+        item.put("protectionId", seal.target().protectionId().toString());
+        item.put("status", seal.status());
+        var reading = seal.reading();
+        if (reading != null) {
+            item.put("cellsRead", reading.cellsRead());
+            item.put("positionsCovered", reading.positionsCovered());
+            item.put("erasedBytes", reading.erasedBytes());
+            item.put("correctedErrors", reading.correctedErrors());
+        }
+        var fields = seal.fields();
+        if (fields == null) {
+            item.put("content", null);
+            return item;
+        }
+        item.put("content", map(
+                "format", fields.format(),
+                "datasetId", fields.datasetId().toString(),
+                "sealedAt", fields.sealedAt().toString(),
+                "keyId", seal.keyId() == null ? null : seal.keyId().toString(),
+                "signatureVerified", seal.signatureVerified(),
+                "publicKeyMatchesCertificate", seal.publicKeyMatches(),
+                "datasetMatches", seal.datasetMatches(),
+                "organizationMatches", seal.ownerMatches(),
+                "originalMatches", seal.originalMatches(),
+                "consistent", seal.consistent()));
         return item;
     }
 

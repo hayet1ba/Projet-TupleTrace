@@ -71,6 +71,13 @@ Corps d'erreur : problem+json (RFC 9457), sans détail.
                       "signatureVerified": true, "corrected": false }
       }
     },
+    "seal": {
+      "protectionId": "…", "status": "RECOVERED",
+      "cellsRead": 9980, "positionsCovered": 2701, "erasedBytes": 61, "correctedErrors": 0,
+      "content": { "format": 1, "datasetId": "…", "sealedAt": "2026-12-05T12:00:00Z", "keyId": "…",
+                   "signatureVerified": true, "publicKeyMatchesCertificate": true, "datasetMatches": true,
+                   "organizationMatches": true, "originalMatches": true, "consistent": true }
+    },
     "limits": ["Retrouver la copie d'un destinataire ne prouve pas que cette personne a divulgué les données : …", "…"]
   },
   "signedReport": "<Base64 des octets exacts de report>",
@@ -79,7 +86,28 @@ Corps d'erreur : problem+json (RFC 9457), sans détail.
 }
 ```
 
-`identification` vaut `null` quand aucune protection n'est reconnue. `copy` vaut `null` quand aucune copie n'est attribuée.
+`identification` et `seal` valent `null` quand aucune protection n'est reconnue. `copy` vaut `null` quand aucune copie n'est attribuée.
+
+## Sceau caché (BF-STG-02)
+
+Le sceau est lu pour la protection reconnue seulement si elle en porte un (`scheme_version` 2). Il ne change **pas** la conclusion : il atteste l'origine du jeu, pas le destinataire.
+
+| `seal.status` | Sens |
+|---|---|
+| `RECOVERED` | Sceau reconstruit et authentifié (AES-GCM). `content` donne ses champs et les vérifications. |
+| `INSUFFICIENT_DATA` | Extrait trop petit ou trop abîmé (il faut environ 70 % des lignes). `content` vaut `null`. |
+| `NOT_AUTHENTIC` | Un mot a été reconstruit mais ne s'authentifie pas. `content` vaut `null`. |
+| `NOT_EXPECTED` | La protection reconnue ne porte pas de sceau (jeu trop petit, ou protégé avant le sceau). |
+| `MISSING_KEY_COLUMN`, `AMBIGUOUS_HEADER` | Extrait illisible pour le sceau, comme pour le filigrane. |
+
+**Dans `content` :**
+- `keyId` : la clé SEAL de l'organisation (active ou retirée) qui correspond au sceau, ou `null` si aucune ;
+- `signatureVerified` : signature vérifiée avec le **certificat** de cette clé ;
+- `publicKeyMatchesCertificate` : la clé publique transportée par le sceau est celle du certificat ;
+- `datasetMatches`, `organizationMatches`, `originalMatches` : comparaison avec la base (jeu, organisation, SHA-256 de l'original) ;
+- `consistent` : tout est vrai.
+
+À afficher à côté des métadonnées du registre (BF-STG-02), par exemple « Sceau vérifié : publié par votre organisation le … ». Si `consistent` vaut `false`, afficher un avertissement.
 
 ## Conclusions (les 4 verdicts du README)
 

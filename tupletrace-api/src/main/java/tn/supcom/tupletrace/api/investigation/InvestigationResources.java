@@ -20,6 +20,9 @@ interface InvestigationResources {
     /** Clé publique du certificat REGISTRY d'alias {@code storeAlias}, pour revérifier une entrée. */
     PublicKey registryPublicKey(String storeAlias) throws IOException, GeneralSecurityException;
 
+    /** Clé publique du certificat SEAL d'alias {@code storeAlias}, pour vérifier un sceau retrouvé. */
+    PublicKey sealPublicKey(String storeAlias) throws IOException, GeneralSecurityException;
+
     /** Stockage chiffré où l'extrait est gardé le temps de l'enquête. */
     SegmentedAeadStore spoolStore();
 }

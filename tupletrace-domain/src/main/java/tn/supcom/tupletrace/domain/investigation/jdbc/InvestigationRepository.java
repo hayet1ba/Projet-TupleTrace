@@ -37,7 +37,7 @@ public final class InvestigationRepository {
             throws SQLException {
         try (var query = connection.prepareStatement("""
                 SELECT p.id, p.source_version_id, p.protected_version_id, v.version_no, v.schema_version,
-                       p.scheme_version, p.marking_key_version, p.gamma, p.created_at
+                       p.scheme_version, p.marking_key_version, p.gamma, p.created_at, p.source_sha256
                 FROM tt.dataset_protection p
                 JOIN tt.dataset_version v ON v.id = p.protected_version_id AND v.organization_id = p.organization_id
                     AND v.dataset_id = p.dataset_id
@@ -53,7 +53,7 @@ public final class InvestigationRepository {
                     result.add(new InvestigationTarget(rows.getObject(1, UUID.class), organizationId, datasetId,
                             rows.getObject(2, UUID.class), rows.getObject(3, UUID.class), rows.getInt(4),
                             rows.getInt(5), rows.getInt(6), rows.getInt(7), rows.getInt(8),
-                            rows.getTimestamp(9).toInstant()));
+                            rows.getTimestamp(9).toInstant(), rows.getBytes(10)));
                 }
                 return List.copyOf(result);
             }
@@ -95,6 +95,26 @@ public final class InvestigationRepository {
                             rows.getString(10), rows.getBoolean(11)));
                 }
                 return List.copyOf(result);
+            }
+        }
+    }
+
+    /**
+     * Toutes les clés SEAL de l'organisation, quel que soit leur statut : un sceau inséré avant une rotation
+     * a été signé par une clé aujourd'hui retirée, qui doit rester vérifiable (SR-DEP-02).
+     */
+    public List<SigningKey> sealKeys(Connection connection, UUID organizationId) throws SQLException {
+        try (var query = connection.prepareStatement("""
+                SELECT key_id, store_alias FROM tt.signing_key_version
+                WHERE organization_id = ? AND purpose = 'SEAL'
+                ORDER BY version""")) {
+            query.setObject(1, Objects.requireNonNull(organizationId, "organisation"));
+            try (var rows = query.executeQuery()) {
+                var keys = new ArrayList<SigningKey>();
+                while (rows.next()) {
+                    keys.add(new SigningKey(rows.getObject(1, UUID.class), rows.getString(2)));
+                }
+                return List.copyOf(keys);
             }
         }
     }

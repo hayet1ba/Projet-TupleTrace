@@ -73,7 +73,7 @@ public final class DatasetProtectionService {
     /** Algorithme de marquage sans sceau (couche SEAL intacte), tt.dataset_protection.scheme_version. */
     static final int SCHEME_VERSION = 1;
     /** Même algorithme, plus le sceau caché dans la couche SEAL. */
-    static final int SCHEME_VERSION_WITH_SEAL = 2;
+    public static final int SCHEME_VERSION_WITH_SEAL = 2;
     /** Versions d'algorithme que la validation et l'enquête savent relire. */
     public static final Set<Integer> KNOWN_SCHEME_VERSIONS = Set.of(SCHEME_VERSION, SCHEME_VERSION_WITH_SEAL);
 

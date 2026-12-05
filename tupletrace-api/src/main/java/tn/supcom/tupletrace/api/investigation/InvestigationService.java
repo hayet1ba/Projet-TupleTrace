@@ -15,6 +15,7 @@ import tn.supcom.tupletrace.domain.investigation.InvestigationTarget;
 import tn.supcom.tupletrace.domain.investigation.IssuedCopy;
 import tn.supcom.tupletrace.qim.TupleTraceEngine;
 import tn.supcom.tupletrace.qim.detect.CopyIdentification;
+import tn.supcom.tupletrace.qim.detect.SealReading;
 import tn.supcom.tupletrace.qim.engine.MarkingParameters;
 import tn.supcom.tupletrace.qim.ingest.CsvFormat;
 import tn.supcom.tupletrace.qim.ingest.CsvLimits;
@@ -62,7 +63,7 @@ public final class InvestigationService {
     /** Une protection prête à être testée : son schéma moteur et ses copies inscrites au registre. */
     private record Candidate(InvestigationTarget target, DatasetSchema schema, List<IssuedCopy> copies) {}
 
-    private record Prepared(List<Candidate> candidates, SigningKey reportKey) {}
+    private record Prepared(List<Candidate> candidates, SigningKey reportKey, List<SigningKey> sealKeys) {}
 
     private final InvestigationStore store;
     private final InvestigationAudit audit;
@@ -148,7 +149,7 @@ public final class InvestigationService {
             }
             var key = store.reportKey(db, organization)
                     .orElseThrow(() -> new InvestigationException(Reason.UNAVAILABLE, "aucune clé REPORT active"));
-            return new Prepared(List.copyOf(candidates), key);
+            return new Prepared(List.copyOf(candidates), key, store.sealKeys(db, organization));
         });
     }
 
@@ -168,15 +169,17 @@ public final class InvestigationService {
             }
             var recognized = InvestigationAnalysis.recognized(detections);
             Attribution attribution = null;
+            SealCheck seal = null;
             if (recognized.size() == 1) {
                 var target = recognized.getFirst().target();
                 var candidate = prepared.candidates().stream().filter(c -> c.target().equals(target)).findFirst()
                         .orElseThrow();
                 attribution = attribute(who.organization(), candidate, available, spool);
+                seal = checkSeal(candidate, prepared.sealKeys(), available, spool);
             }
             var outcome = InvestigationAnalysis.conclude(detections, attribution);
             var report = InvestigationReport.build(investigationId, who.organization(), datasetId, who.subject(),
-                    clock.instant(), spool.sha256(), spool.bytes(), detections, attribution, outcome);
+                    clock.instant(), spool.sha256(), spool.bytes(), detections, attribution, seal, outcome);
             byte[] bytes = JsonText.write(report).getBytes(StandardCharsets.UTF_8);
             var signer = available.reportSigner(prepared.reportKey());
             byte[] signature = signer.sign(bytes);
@@ -194,6 +197,28 @@ public final class InvestigationService {
         } catch (IOException | GeneralSecurityException unavailable) {
             throw new InvestigationException(Reason.UNAVAILABLE, "clés ou stockage indisponibles", unavailable);
         }
+    }
+
+    /**
+     * Sceau caché de la protection reconnue (BF-STG-02) : lu seulement si cette protection en porte un
+     * (scheme_version 2), puis vérifié avec le certificat de la clé SEAL qui l'a signé.
+     */
+    private static SealCheck checkSeal(Candidate candidate, List<SigningKey> sealKeys, InvestigationResources available,
+                                       ExtractSpool spool) throws IOException, GeneralSecurityException {
+        var target = candidate.target();
+        if (target.schemeVersion() != DatasetProtectionService.SCHEME_VERSION_WITH_SEAL) {
+            return SealCheck.notExpected(target);
+        }
+        SealReading reading;
+        try (var key = available.markingKey(target); var extract = spool.open()) {
+            reading = engine(candidate).readSeal(extract, key);
+        }
+        var check = SealCheck.of(target, reading, sealKeys, available::sealPublicKey);
+        if (check.fields() != null && !check.consistent()) {
+            LOG.log(System.Logger.Level.WARNING, "Sceau retrouvé mais incohérent pour la protection {0}",
+                    target.protectionId());
+        }
+        return check;
     }
 
     /** Identification parmi les copies inscrites au registre, puis revérification de l'entrée identifiée. */
