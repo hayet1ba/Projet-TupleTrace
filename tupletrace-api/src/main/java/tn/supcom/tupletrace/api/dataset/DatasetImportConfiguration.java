@@ -74,7 +74,10 @@ public class DatasetImportConfiguration {
                 () -> required(environment, "TT_DATASET_KEYSTORE_PASSWORD").toCharArray());
         var marking = new MarkingKeys(keyDirectory,
                 () -> required(environment, "TT_MARKING_KEYSTORE_PASSWORD").toCharArray());
-        return ProtectionStorage.of(new SegmentedAeadStore(datasetDirectory, keys), marking);
+        // Lu seulement quand une organisation a une clé SEAL active : absent, cette protection donne 503.
+        ProtectionStorage.SealKeys seals = alias -> Ed25519Keys.open(keyDirectory,
+                () -> required(environment, "TT_SEAL_KEYSTORE_PASSWORD").toCharArray(), alias);
+        return ProtectionStorage.of(new SegmentedAeadStore(datasetDirectory, keys), marking, seals);
     }
 
     private static Path directory(Function<String, String> environment, String name) {

@@ -2,6 +2,7 @@ package tn.supcom.tupletrace.api.investigation;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tn.supcom.tupletrace.api.dataset.Ed25519Keys;
 import tn.supcom.tupletrace.api.investigation.InvestigationException.Reason;
 
 import javax.crypto.KeyGenerator;
@@ -108,5 +109,41 @@ class InvestigationKeysTest {
             }
         }
         assertThrows(IllegalArgumentException.class, () -> new InvestigationLimiter(0));
+    }
+
+    /**
+     * Une signature altérée peut ne plus être un point de la courbe : le JDK lève alors SignatureException
+     * au lieu de rendre false. Elle doit compter comme invalide (jamais 503), pour le registre comme pour
+     * le rapport : ces octets viennent de la base ou d'un fichier, donc peuvent être altérés.
+     */
+    @Test
+    void anyAlteredSignatureIsInvalidNeverAnError() throws Exception {
+        var pair = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        byte[] report = "{\"conclusion\":\"NO_MARK\"}".getBytes(StandardCharsets.UTF_8);
+        byte[] reportSignature = new ReportSigner(UUID.randomUUID(), pair.getPrivate(), pair.getPublic()).sign(report);
+        var entry = new tn.supcom.tupletrace.domain.distribution.RegistryEntry(UUID.randomUUID(), 3, new byte[32]);
+        var registrySigner = java.security.Signature.getInstance("Ed25519");
+        registrySigner.initSign(pair.getPrivate());
+        registrySigner.update(registryMessage(entry));
+        byte[] registrySignature = registrySigner.sign();
+        assertTrue(tn.supcom.tupletrace.api.distribution.RegistrySigner.verify(pair.getPublic(), entry, registrySignature));
+        for (int bit = 0; bit < 64 * 8; bit++) {
+            byte[] badReport = reportSignature.clone();
+            badReport[bit / 8] ^= (byte) (1 << (bit % 8));
+            assertFalse(ReportSigner.verify(pair.getPublic(), report, badReport), "rapport, bit " + bit);
+            byte[] badEntry = registrySignature.clone();
+            badEntry[bit / 8] ^= (byte) (1 << (bit % 8));
+            assertFalse(tn.supcom.tupletrace.api.distribution.RegistrySigner.verify(pair.getPublic(), entry, badEntry),
+                    "registre, bit " + bit);
+        }
+    }
+
+    /** Même message que RegistrySigner (format documenté dans ops/registry/README.md). */
+    private static byte[] registryMessage(tn.supcom.tupletrace.domain.distribution.RegistryEntry entry) {
+        byte[] label = "TupleTrace registry v1".getBytes(StandardCharsets.US_ASCII);
+        var org = entry.organizationId();
+        return java.nio.ByteBuffer.allocate(label.length + 1 + 16 + 8 + 32).put(label).put((byte) 0)
+                .putLong(org.getMostSignificantBits()).putLong(org.getLeastSignificantBits())
+                .putLong(entry.sequenceNo()).put(entry.entryHash()).array();
     }
 }

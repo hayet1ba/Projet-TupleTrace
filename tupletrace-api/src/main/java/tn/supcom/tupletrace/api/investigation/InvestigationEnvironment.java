@@ -2,6 +2,7 @@ package tn.supcom.tupletrace.api.investigation;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import tn.supcom.tupletrace.api.dataset.DatasetKeys;
+import tn.supcom.tupletrace.api.dataset.Ed25519Keys;
 import tn.supcom.tupletrace.api.dataset.MarkingKeys;
 import tn.supcom.tupletrace.api.dataset.SegmentedAeadStore;
 import tn.supcom.tupletrace.api.investigation.InvestigationException.Reason;

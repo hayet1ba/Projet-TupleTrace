@@ -104,7 +104,13 @@ public final class RegistrySigner {
         var verifier = Signature.getInstance("Ed25519");
         verifier.initVerify(publicKey);
         verifier.update(message(entry));
-        return verifier.verify(signature);
+        try {
+            return verifier.verify(signature);
+        } catch (java.security.SignatureException undecodable) {
+            // Octets qui ne forment pas une signature Ed25519 (point hors de la courbe) : signature invalide,
+            // jamais une panne (ils peuvent venir d'un fichier ou d'une ligne altérés).
+            return false;
+        }
     }
 
     @Override

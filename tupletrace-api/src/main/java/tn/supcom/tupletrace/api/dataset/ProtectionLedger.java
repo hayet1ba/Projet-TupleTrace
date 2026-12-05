@@ -10,6 +10,7 @@ import tn.supcom.tupletrace.domain.dataset.NewDatasetVersion;
 import tn.supcom.tupletrace.domain.dataset.jdbc.DatasetProtectionRepository;
 import tn.supcom.tupletrace.domain.dataset.jdbc.DatasetRepository;
 import tn.supcom.tupletrace.domain.dataset.jdbc.DatasetVersionRepository;
+import tn.supcom.tupletrace.domain.distribution.jdbc.ValidationRepository;
 import tn.supcom.tupletrace.security.AccessTokens;
 
 import java.sql.Connection;
@@ -40,6 +41,11 @@ interface ProtectionLedger {
 
     void audit(Connection db, AccessTokens.Identity who, AuditTrail.Event event, UUID target, UUID correlation)
             throws SQLException;
+
+    /** Clé SEAL active de l'organisation (signature du sceau), ou vide : le jeu est alors protégé sans sceau. */
+    default Optional<ValidationRepository.SigningKey> sealKey(Connection db, UUID organization) throws SQLException {
+        return Optional.empty();
+    }
 
     /** Implémentation PostgreSQL. */
     final class Jdbc implements ProtectionLedger {
@@ -84,6 +90,11 @@ interface ProtectionLedger {
         public void audit(Connection db, AccessTokens.Identity who, AuditTrail.Event event, UUID target,
                           UUID correlation) throws SQLException {
             AuditTrail.append(db, who, event, target, correlation);
+        }
+
+        @Override
+        public Optional<ValidationRepository.SigningKey> sealKey(Connection db, UUID organization) throws SQLException {
+            return protections.activeSealKey(db, organization);
         }
     }
 }

@@ -14,6 +14,7 @@ import tn.supcom.tupletrace.domain.dataset.NewDatasetProtection;
 import tn.supcom.tupletrace.domain.dataset.NewDatasetVersion;
 import tn.supcom.tupletrace.domain.dataset.Sha256Digest;
 import tn.supcom.tupletrace.domain.dataset.VersionKind;
+import tn.supcom.tupletrace.domain.distribution.jdbc.ValidationRepository;
 import tn.supcom.tupletrace.security.AccessTokens;
 
 import java.io.ByteArrayInputStream;
@@ -86,6 +87,8 @@ class DatasetProtectionServiceTest {
         final List<String> operations = new ArrayList<>();
         NewDatasetVersion insertedVersion;
         NewDatasetProtection insertedProtection;
+        /** Clé SEAL active de l'organisation ; vide par défaut (protection sans sceau). */
+        Optional<ValidationRepository.SigningKey> sealKey = Optional.empty();
 
         private void note(String operation) {
             operations.add(transaction + ":" + operation);
@@ -137,6 +140,12 @@ class DatasetProtectionServiceTest {
         public void audit(Connection db, AccessTokens.Identity who, AuditTrail.Event event, UUID target,
                           UUID correlation) {
             note("audit " + event + " " + target);
+        }
+
+        @Override
+        public Optional<ValidationRepository.SigningKey> sealKey(Connection db, UUID organization) {
+            note("read seal key");
+            return sealKey;
         }
     }
 
@@ -266,7 +275,7 @@ class DatasetProtectionServiceTest {
         assertEquals(ROWS, result.summary().rowCount());
         assertEquals(7, result.gamma());
         var original = ledger.original.content();
-        assertEquals(List.of("1:read dataset", "1:read version", "1:read schema", "1:commit",
+        assertEquals(List.of("1:read dataset", "1:read version", "1:read schema", "1:read seal key", "1:commit",
                 "2:status IMPORTED->PROTECTED", "2:insert version", "2:insert protection",
                 "2:audit DATASET_PROTECTED " + datasetId, "2:commit"), ledger.operations);
 
@@ -383,7 +392,8 @@ class DatasetProtectionServiceTest {
 
         assertEquals(Reason.INTEGRITY, refusal(service(new ImportLimiter(4), changing), org, "{}"));
         assertEquals(2, opened.get(), "deux passes");
-        assertEquals(List.of("1:read dataset", "1:read version", "1:read schema", "1:commit"), ledger.operations,
+        assertEquals(List.of("1:read dataset", "1:read version", "1:read schema", "1:read seal key", "1:commit"),
+                ledger.operations,
                 "ni statut, ni audit : un 503 n'est pas une décision sur la requête");
         assertEquals(DatasetStatus.IMPORTED, ledger.dataset.status());
         assertEquals(before, storedFiles(), "copie partielle supprimée");

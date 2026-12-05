@@ -1,6 +1,7 @@
 package tn.supcom.tupletrace.api.investigation;
 
 import tn.supcom.tupletrace.api.dataset.BusinessTransactions;
+import tn.supcom.tupletrace.api.dataset.DatasetProtectionService;
 import tn.supcom.tupletrace.api.dataset.ImportConfigParser;
 import tn.supcom.tupletrace.api.dataset.JsonText;
 import tn.supcom.tupletrace.api.dataset.SegmentedAeadStore;
@@ -56,8 +57,6 @@ import java.util.function.Supplier;
 public final class InvestigationService {
     /** Même borne que le lecteur CSV du moteur. */
     static final long MAX_EXTRACT_BYTES = CsvLimits.MAX_BYTES;
-    /** Seul algorithme de marquage connu (tt.dataset_protection.scheme_version). */
-    static final int SCHEME_VERSION = 1;
     private static final System.Logger LOG = System.getLogger(InvestigationService.class.getName());
 
     /** Une protection prête à être testée : son schéma moteur et ses copies inscrites au registre. */
@@ -132,7 +131,7 @@ public final class InvestigationService {
             }
             var candidates = new ArrayList<Candidate>();
             for (var target : protections) {
-                if (target.schemeVersion() != SCHEME_VERSION) {
+                if (!DatasetProtectionService.KNOWN_SCHEME_VERSIONS.contains(target.schemeVersion())) {
                     throw integrity("algorithme de marquage inconnu", null);
                 }
                 var definition = store.schema(db, organization, datasetId, target.schemaVersion())
