@@ -19,7 +19,7 @@ Le libellé est différent de celui du registre (`TupleTrace registry v1`) : une
 | Mot de passe | variable `TT_REPORT_KEYSTORE_PASSWORD` (le même pour le magasin et la clé) |
 | Métadonnées | une ligne `tt.signing_key_version` (`purpose = 'REPORT'`), écrite par `tt_migrator` |
 
-L'enquête utilise aussi, sans rien écrire : `datasets.p12` et `TT_DATASET_KEYSTORE_PASSWORD` (l'extrait est gardé **chiffré** dans `TT_DATASET_DIR` le temps de l'enquête, puis supprimé), `marking.p12` et `TT_MARKING_KEYSTORE_PASSWORD` (clé de marquage de chaque protection), les certificats REGISTRY et `TT_REGISTRY_KEYSTORE_PASSWORD` (revérification de l'entrée du registre de la copie identifiée). Une variable absente donne `503` sur la route d'enquête seulement.
+L'enquête utilise aussi, sans rien écrire : `datasets.p12` et `TT_DATASET_KEYSTORE_PASSWORD` (l'extrait est gardé **chiffré** dans `TT_DATASET_DIR` le temps de l'enquête, puis supprimé), `marking.p12` et `TT_MARKING_KEYSTORE_PASSWORD` (clé de marquage de chaque protection), les certificats REGISTRY et `TT_REGISTRY_KEYSTORE_PASSWORD` (revérification de l'entrée du registre de la copie identifiée). Si la protection reconnue porte un sceau, `TT_SEAL_KEYSTORE_PASSWORD` sert aussi à ouvrir le certificat de la clé SEAL qui l'a signé (voir [ops/seal/README.md](../seal/README.md)). Une variable absente donne `503` sur la route d'enquête seulement.
 
 ## 1. Créer la clé (sur l'hôte des clés)
 

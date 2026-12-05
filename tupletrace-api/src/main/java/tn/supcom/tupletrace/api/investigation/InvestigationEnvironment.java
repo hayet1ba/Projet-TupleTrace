@@ -26,7 +26,9 @@ import java.util.function.Function;
  *   <li>{@code TT_DATASET_DIR} : répertoire où l'extrait est gardé chiffré le temps de l'enquête ;</li>
  *   <li>{@code TT_DATASET_KEYSTORE_PASSWORD}, {@code TT_MARKING_KEYSTORE_PASSWORD},
  *       {@code TT_REGISTRY_KEYSTORE_PASSWORD}, {@code TT_REPORT_KEYSTORE_PASSWORD} : lus à chaque usage,
- *       jamais gardés.</li>
+ *       jamais gardés ;</li>
+ *   <li>{@code TT_SEAL_KEYSTORE_PASSWORD} : lu seulement quand un sceau est retrouvé (certificat de la clé
+ *       SEAL qui l'a signé) ; absent à ce moment-là : 503.</li>
  * </ul>
  */
 @ApplicationScoped
@@ -69,6 +71,12 @@ public class InvestigationEnvironment {
             public PublicKey registryPublicKey(String storeAlias) throws IOException, GeneralSecurityException {
                 return Ed25519Keys.publicKey(keyDirectory,
                         () -> required(environment, "TT_REGISTRY_KEYSTORE_PASSWORD").toCharArray(), storeAlias);
+            }
+
+            @Override
+            public PublicKey sealPublicKey(String storeAlias) throws IOException, GeneralSecurityException {
+                return Ed25519Keys.publicKey(keyDirectory,
+                        () -> required(environment, "TT_SEAL_KEYSTORE_PASSWORD").toCharArray(), storeAlias);
             }
 
             @Override

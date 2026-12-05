@@ -160,6 +160,9 @@ class InvestigationServiceTest {
         var entry = (Map<String, Object>) copy.get("registry");
         assertEquals(Boolean.TRUE, entry.get("signatureVerified"));
         assertEquals(3, identification.get("candidates"));
+        @SuppressWarnings("unchecked")
+        var seal = (Map<String, Object>) report.get("seal");
+        assertEquals("NOT_EXPECTED", seal.get("status"), "protection sans sceau (scheme_version 1) : pas de lecture");
 
         @SuppressWarnings("unchecked")
         var detection = (Map<String, Object>) report.get("detection");
@@ -374,6 +377,11 @@ class InvestigationServiceTest {
             }
 
             @Override
+            public PublicKey sealPublicKey(String storeAlias) {
+                throw new AssertionError("aucun sceau attendu : protections en scheme_version 1");
+            }
+
+            @Override
             public SegmentedAeadStore spoolStore() {
                 return spoolStore;
             }
@@ -387,7 +395,7 @@ class InvestigationServiceTest {
 
     private InvestigationTarget target(Instant protectedAt) {
         return new InvestigationTarget(UUID.randomUUID(), org, dataset, UUID.randomUUID(), UUID.randomUUID(), 2, 1, 1, 1,
-                5, protectedAt);
+                5, protectedAt, new byte[32]);
     }
 
     private MarkingKey key(InvestigationTarget target) throws IOException, GeneralSecurityException {
@@ -494,6 +502,11 @@ class InvestigationServiceTest {
         @Override
         public Optional<SigningKey> reportKey(Connection db, UUID organization) {
             return noReportKey ? Optional.empty() : Optional.of(new SigningKey(reportKeyId, "report-v1"));
+        }
+
+        @Override
+        public List<SigningKey> sealKeys(Connection db, UUID organization) {
+            return List.of();
         }
     }
 

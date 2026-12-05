@@ -31,6 +31,9 @@ interface InvestigationStore {
 
     Optional<SigningKey> reportKey(Connection db, UUID organization) throws SQLException;
 
+    /** Toutes les clés SEAL de l'organisation (actives ou retirées), pour vérifier un sceau retrouvé. */
+    List<SigningKey> sealKeys(Connection db, UUID organization) throws SQLException;
+
     static InvestigationStore jdbc() {
         var investigations = new InvestigationRepository();
         var datasets = new DatasetRepository();
@@ -61,6 +64,11 @@ interface InvestigationStore {
             @Override
             public Optional<SigningKey> reportKey(Connection db, UUID organization) throws SQLException {
                 return investigations.activeReportKey(db, organization);
+            }
+
+            @Override
+            public List<SigningKey> sealKeys(Connection db, UUID organization) throws SQLException {
+                return investigations.sealKeys(db, organization);
             }
         };
     }
