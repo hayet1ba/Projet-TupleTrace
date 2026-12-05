@@ -66,6 +66,7 @@ function DatasetView() {
       {data && (
         <div className="card">
           <p>Version {data.version} · {data.rows} lignes · Statut : <strong>{DATASET_LABEL[data.status]}</strong></p>
+          <p>Identifiant du jeu (à communiquer au gestionnaire) : <code>{data.id}</code></p>
           {data.status === 'IMPORTED' && (
             <>
               <p>La protection insère le filigrane. Elle demande une autorisation dédiée avec votre second facteur : vous serez redirigé, puis ramené ici pour confirmer.</p>

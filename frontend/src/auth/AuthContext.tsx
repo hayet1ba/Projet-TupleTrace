@@ -74,9 +74,8 @@ async function exchangeCode(code: string, verifier: string, redirectUri: string)
   if (res.status === 400 || res.status === 401) {
     throw new ApiError('unauthenticated', res.status, 'La demande de connexion a expiré ou a été refusée. Recommencez.', trace);
   }
-  if (res.status === 429 || res.status === 503) {
-    throw new ApiError('rate_limited', res.status, 'Trop de demandes ou service saturé. Réessayez plus tard.', trace);
-  }
+  if (res.status === 429) throw new ApiError('rate_limited', res.status, 'Trop de demandes. Réessayez plus tard.', trace);
+  if (res.status === 503) throw new ApiError('unavailable', res.status, 'Service momentanément indisponible. Réessayez plus tard.', trace);
   if (!res.ok) throw new ApiError('server', res.status, 'Erreur du serveur. Réessayez plus tard.', trace);
   let body: { access_token?: unknown; token_type?: unknown; scope?: unknown };
   try { body = await res.json(); } catch { body = {}; }

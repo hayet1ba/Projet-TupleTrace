@@ -1,8 +1,8 @@
 // Une seule couche d'accès : mocks si VITE_USE_MOCKS=true, vraies routes du recueil (§3) sinon.
 import { buildImportConfig } from '../lib/importConfig';
-import type { Account, AuditEvent, ColumnConfig, Dataset, Distribution, InvestigationResult, MyCopy } from './types';
+import type { Account, AuditEvent, ColumnConfig, Dataset, Distribution, DistributionDetail, DownloadLink, InvestigationResult, MyCopy, Recipient, RecipientPlan } from './types';
 import { api, apiBlob } from './client';
-import { MOCK_DATASETS, USE_MOCKS } from '../mocks/data';
+import { MOCK_DATASETS, USE_MOCKS, USE_MOCK_AUTH } from '../mocks/data';
 import type { CsvDraft } from '../lib/csv';
 
 const ok = <T,>(v: T) => Promise.resolve(structuredClone(v));
@@ -46,31 +46,73 @@ export async function requestReset(email: string): Promise<void> {
   await api('/iam/access/request-reset', { method: 'POST', body: JSON.stringify({ email }) });
 }
 
+/** Renouvelle les codes de secours (scope iam:recovery). Ils ne sont rendus qu'une fois : mémoire uniquement. */
+export async function generateRecoveryCodes(otp: string): Promise<string[]> {
+  if (USE_MOCK_AUTH) return ['code-simule-1', 'code-simule-2'];
+  return (await api<{ codes: string[] }>('/iam/recovery', { method: 'POST', body: JSON.stringify({ otp }) })).codes;
+}
+
 export const listDistributions = (): Promise<Distribution[]> => USE_MOCKS ? ok(distributions) : api('/distributions');
 
-export async function prepareDistribution(datasetId: string, recipients: string[], userId: string): Promise<Distribution> {
+const mockDetail = (id: string): Promise<DistributionDetail> => {
+  const d = distributions.find((x) => x.id === id)!;
+  return ok({ ...d, recipients: [], validation: d.state === 'PENDING' ? { running: false, lastFailure: null } : null });
+};
+const distributionPath = (id: string) => `/distributions/${encodeURIComponent(id)}`;
+
+export const getDistribution = (id: string): Promise<DistributionDetail> => USE_MOCKS ? mockDetail(id) : api(distributionPath(id));
+
+export async function prepareDistribution(datasetId: string, recipients: RecipientPlan[], userId: string): Promise<Distribution> {
   if (USE_MOCKS) {
-    const ds = datasets.find((d) => d.id === datasetId)!;
-    const d: Distribution = { id: `dist-${++seq}`, datasetId, datasetName: ds.name, recipients, state: 'PENDING', preparedBy: userId };
+    const name = datasets.find((d) => d.id === datasetId)?.name ?? datasetId;
+    const d: Distribution = { id: `dist-${++seq}`, datasetId, datasetName: name, state: 'PENDING', failureCode: null, recipientCount: recipients.length, preparedBy: userId };
     distributions = [d, ...distributions];
     return ok(d);
   }
   return api('/distributions', { method: 'POST', body: JSON.stringify({ datasetId, recipients }) });
 }
 
-export async function validateDistribution(id: string): Promise<Distribution> {
+/** 202 : la validation continue en arrière-plan, suivre `validation.running`. */
+export async function validateDistribution(id: string): Promise<DistributionDetail> {
   if (USE_MOCKS) {
     distributions = distributions.map((d) => d.id === id ? { ...d, state: 'VALIDATED' } : d);
-    return ok(distributions.find((d) => d.id === id)!);
+    return mockDetail(id);
   }
-  return api(`/distributions/${id}/validate`, { method: 'POST' });
+  return api(`${distributionPath(id)}/validate`, { method: 'POST' });
 }
 
-export const getMyCopy = (): Promise<MyCopy | null> =>
-  USE_MOCKS ? ok({ id: 'copy-demo', datasetName: 'mesures_capteurs_demo.csv', state: 'VALIDATED' } as MyCopy) : api('/copies/mine');
+export async function revokeDistribution(id: string): Promise<DistributionDetail> {
+  if (USE_MOCKS) {
+    distributions = distributions.map((d) => d.id === id ? { ...d, state: 'REVOKED' } : d);
+    return mockDetail(id);
+  }
+  return api(`${distributionPath(id)}/revoke`, { method: 'POST' });
+}
 
-export const downloadCopy = async (id: string): Promise<Blob> =>
-  USE_MOCKS ? new Blob(['COPIE SIMULÉE : aucune donnée réelle\n'], { type: 'text/csv' }) : apiBlob(`/copies/${id}/download`);
+let recipientProfiles: Recipient[] = [];
+export const listRecipients = (): Promise<Recipient[]> => USE_MOCKS ? ok(recipientProfiles) : api('/recipients');
+export async function registerRecipient(userId: string, purpose: string, validUntil: string): Promise<Recipient> {
+  if (USE_MOCKS) {
+    const r: Recipient = { id: `rec-${++seq}`, userId, email: 'destinataire@demo.local', purpose, validUntil, status: 'ACTIVE' };
+    recipientProfiles = [r, ...recipientProfiles];
+    return ok(r);
+  }
+  return api('/recipients', { method: 'POST', body: JSON.stringify({ userId, purpose, validUntil }) });
+}
+
+export const listCopies = (): Promise<MyCopy[]> => USE_MOCKS
+  ? ok([{ id: 'copy-demo', datasetName: 'mesures_capteurs_demo.csv', rowCount: 10000, remainingDownloads: 2 }])
+  : api('/copies');
+
+/** Lien à usage unique et de courte durée (5 min). */
+export const createDownloadLink = (copyId: string): Promise<DownloadLink> => USE_MOCKS
+  ? ok({ id: 'link-demo', token: 'jeton-simule', maxUses: 1, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString() })
+  : api(`/copies/${encodeURIComponent(copyId)}/links`, { method: 'POST', body: JSON.stringify({ maxUses: 1, ttlMinutes: 5 }) });
+
+/** Le jeton voyage dans un en-tête, jamais dans l'URL. */
+export const downloadCopy = async (copyId: string, token: string): Promise<Blob> => USE_MOCKS
+  ? new Blob(['COPIE SIMULÉE : aucune donnée réelle\n'], { type: 'text/csv' })
+  : apiBlob(`/copies/${encodeURIComponent(copyId)}/download`, { 'X-Download-Token': token });
 
 export async function submitInvestigation(file: File): Promise<InvestigationResult> {
   if (USE_MOCKS) {
@@ -85,6 +127,8 @@ export const downloadReport = (id: string): Promise<Blob> => apiBlob(`/investiga
 export const listAccounts = (): Promise<Account[]> => USE_MOCKS
   ? ok([{ id: 'a1', email: 'proprietaire@demo.local', role: 'owner', active: true }, { id: 'a2', email: 'gestionnaire@demo.local', role: 'manager', active: false }] as Account[])
   : api('/admin/accounts');
-export const listAudit = (): Promise<AuditEvent[]> => USE_MOCKS
-  ? ok([{ id: 'e1', at: '2026-11-22T10:00:00Z', actor: 'mock-owner', action: 'DATASET_IMPORTED' }] as AuditEvent[])
-  : api('/audit/events');
+export const AUDIT_PAGE = 50;
+/** `after` : position du dernier événement déjà vu (0 pour le début). */
+export const listAudit = (after = 0): Promise<AuditEvent[]> => USE_MOCKS
+  ? ok(after > 0 ? [] : [{ position: 1, occurredAt: '2026-11-22T10:00:00Z', event: 'DATASET_IMPORTED', traceId: '00000000-0000-4000-8000-000000000001' }])
+  : api(`/audit?after=${after}&limit=${AUDIT_PAGE}`);

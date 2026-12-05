@@ -31,7 +31,7 @@ export const NAV: NavItem[] = [
   { to: '/datasets', label: 'Jeux de données', roles: ['owner'] },
   { to: '/datasets/import', label: 'Importer un CSV', roles: ['owner'] },
   { to: '/distributions', label: 'Distributions', roles: ['owner', 'manager'] },
-  { to: '/copies', label: 'Ma copie', roles: ['recipient'] },
+  { to: '/copies', label: 'Mes copies', roles: ['recipient'] },
   { to: '/investigations', label: 'Investigations', roles: ['owner', 'investigator'] },
   { to: '/admin', label: 'Administration', roles: ['admin'] },
   { to: '/audit', label: "Journal d'audit", roles: ['auditor'] },

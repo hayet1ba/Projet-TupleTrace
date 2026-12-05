@@ -18,7 +18,8 @@ export const CALLBACK_PATH = '/auth/callback';
 export type OAuthScope =
   | 'profile' | 'mfa:revoke'
   | 'datasets:read' | 'datasets:import' | 'datasets:protect'
-  | 'audit:read' | 'iam:admin' | 'iam:recovery';
+  | 'audit:read' | 'iam:admin' | 'iam:recovery'
+  | 'recipients:manage' | 'distributions:prepare' | 'distributions:validate' | 'copies:download';
 
 /** Libellés pour expliquer à la personne ce que l'autorisation demandée permet. */
 export const SCOPE_LABELS: Record<OAuthScope, string> = {
@@ -30,6 +31,10 @@ export const SCOPE_LABELS: Record<OAuthScope, string> = {
   'audit:read': 'consulter le journal d’audit',
   'iam:admin': 'administrer les comptes de votre organisation',
   'iam:recovery': 'générer vos codes de secours',
+  'recipients:manage': 'gérer les destinataires de votre organisation',
+  'distributions:prepare': 'préparer une distribution',
+  'distributions:validate': 'valider ou révoquer une distribution',
+  'copies:download': 'consulter et télécharger vos copies',
 };
 
 const PENDING_KEY = 'tt.oauth.pending';

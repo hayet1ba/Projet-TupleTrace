@@ -37,7 +37,7 @@ const MESSAGES: Record<ApiErrorKind, string> = {
   unauthenticated: 'Session expirée. Reconnectez-vous.',
   forbidden: "Vous n'avez pas le droit d'effectuer cette action.",
   not_found: 'Ressource introuvable.',
-  conflict: 'Cette opération n’est plus possible : le jeu est déjà protégé, en échec ou en cours de traitement.',
+  conflict: 'Cette opération n’est pas possible dans l’état actuel : déjà effectuée, en cours ou devenue impossible.',
   invalid: 'Les données envoyées sont refusées. Vérifiez le fichier ou le formulaire.',
   too_large: 'Le fichier est trop volumineux.',
   rate_limited: 'Trop de demandes. Réessayez dans quelques instants.',
@@ -114,8 +114,8 @@ export async function apiWithStatus<T>(path: string, init: RequestInit = {}): Pr
   return { status: res.status, body: (res.status === 204 ? undefined : await res.json()) as T };
 }
 
-export const apiBlob = async (path: string): Promise<Blob> =>
-  (await request(path, { headers: { Accept: '*/*' } })).blob();
+export const apiBlob = async (path: string, extra: Record<string, string> = {}): Promise<Blob> =>
+  (await request(path, { headers: { Accept: '*/*', ...extra } })).blob();
 
 /** Message affichable : texte générique + délai conseillé + référence de corrélation à communiquer au support. */
 export function errorMessage(e: unknown): string {

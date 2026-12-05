@@ -48,14 +48,27 @@ export interface ProblemDetails {
 }
 
 export interface ColumnConfig { name: string; tolerance: number }
+/** docs/contrat-distribution.md : résumé (liste). */
 export interface Distribution {
-  id: string; datasetId: string; datasetName: string; recipients: string[];
-  state: DistributionState; preparedBy: string;
+  id: string; datasetId: string; datasetName: string; state: DistributionState;
+  failureCode: string | null; recipientCount: number; preparedBy: string;
 }
-export interface MyCopy { id: string; datasetName: string; state: DistributionState }
+export interface DistributionDetail extends Distribution {
+  recipients: { recipientId: string; userId: string; email: string; quota: number }[];
+  validation: { running: boolean; lastFailure: string | null } | null;
+}
+export interface RecipientPlan { recipientId: string; quota: number }
+export interface Recipient {
+  id: string; userId: string; email: string; purpose: string; validUntil: string; status: string;
+}
+/** docs/contrat-copies.md : seules les copies servables sont listées. */
+export interface MyCopy { id: string; datasetName: string; rowCount: number; remainingDownloads: number }
+/** Le jeton n'est rendu qu'une fois : mémoire uniquement. */
+export interface DownloadLink { id: string; token: string; maxUses: number; expiresAt: string }
 /** Les valeurs n, k, p, seuil viennent TOUJOURS du serveur (SR-INT-10). */
 export interface InvestigationResult {
   id: string; verdict: Verdict; reason: string; n?: number; k?: number; pValue?: number; threshold?: number;
 }
-export interface AuditEvent { id: string; at: string; actor: string; action: string }
+/** GET /api/audit : ni acteur ni empreinte ne sont exposés par le serveur. */
+export interface AuditEvent { position: number; occurredAt: string; event: string; traceId: string }
 export interface Account { id: string; email: string; role: Role; active: boolean }
