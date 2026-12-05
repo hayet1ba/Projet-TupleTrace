@@ -3,6 +3,8 @@ package tn.supcom.tupletrace.qim;
 import tn.supcom.tupletrace.qim.detect.CopyIdentification;
 import tn.supcom.tupletrace.qim.detect.CopyIdentifier;
 import tn.supcom.tupletrace.qim.detect.DetectionResult;
+import tn.supcom.tupletrace.qim.detect.SealReader;
+import tn.supcom.tupletrace.qim.detect.SealReading;
 import tn.supcom.tupletrace.qim.detect.WatermarkDetector;
 import tn.supcom.tupletrace.qim.engine.FingerprintEngine;
 import tn.supcom.tupletrace.qim.engine.MarkingEngine;
@@ -10,6 +12,8 @@ import tn.supcom.tupletrace.qim.engine.MarkingKey;
 import tn.supcom.tupletrace.qim.engine.MarkingParameters;
 import tn.supcom.tupletrace.qim.engine.MarkingRefusedException;
 import tn.supcom.tupletrace.qim.engine.QualityReport;
+import tn.supcom.tupletrace.qim.engine.SealBits;
+import tn.supcom.tupletrace.qim.engine.SealCipher;
 import tn.supcom.tupletrace.qim.export.CsvWriter;
 import tn.supcom.tupletrace.qim.ingest.CsvFormat;
 import tn.supcom.tupletrace.qim.ingest.CsvLimits;
@@ -64,8 +68,39 @@ public final class TupleTraceEngine {
     /**
      * @param quality      rapport de qualité du marquage
      * @param sourceSha256 SHA-256 des octets du fichier source lu
+     * @param seal         sort du sceau : non demandé, inséré, ou capacité insuffisante (jeu protégé sans sceau)
      */
-    public record Protection(QualityReport quality, String sourceSha256) {}
+    public record Protection(QualityReport quality, String sourceSha256, SealOutcome seal) {
+        public Protection {
+            Objects.requireNonNull(seal, "sceau");
+        }
+
+        /** Protection sans sceau demandé. */
+        public Protection(QualityReport quality, String sourceSha256) {
+            this(quality, sourceSha256, SealOutcome.NOT_REQUESTED);
+        }
+    }
+
+    /**
+     * Sort du sceau lors d'une protection (cahier des charges §6.4 : « activation uniquement si le test de
+     * capacité réussit »).
+     *
+     * @param sealCells          cellules qui portent (ou porteraient) un bit du sceau dans le jeu complet
+     * @param positionsCovered   positions du sceau codé couvertes, sur 2 848
+     * @param worstBlockErasures pire nombre d'octets effacés par bloc Reed-Solomon sur le jeu complet (max 44)
+     */
+    public record SealOutcome(Status status, long sealCells, int positionsCovered, int worstBlockErasures) {
+        public enum Status {
+            /** Aucun sceau demandé : couche SEAL intacte. */
+            NOT_REQUESTED,
+            /** Sceau inséré. */
+            EMBEDDED,
+            /** Jeu trop petit pour le sceau : protégé sans sceau, couche SEAL intacte. */
+            INSUFFICIENT_CAPACITY
+        }
+
+        public static final SealOutcome NOT_REQUESTED = new SealOutcome(Status.NOT_REQUESTED, 0, 0, 0);
+    }
 
     /**
      * @param quality      rapport de l'empreinte : {@code markedCells} compte les cellules d'empreinte,
@@ -93,16 +128,43 @@ public final class TupleTraceEngine {
     }
 
     public Protection protect(Source source, MarkingKey key, OutputStream copy) throws IOException {
+        return protect(source, key, copy, null);
+    }
+
+    /**
+     * Protection avec sceau (BF-STG-01). {@code sealContent} : 149 octets opaques préparés par l'appelant
+     * (contenu signé, signature Ed25519, clé publique), ou {@code null} pour une protection sans sceau. Le
+     * moteur les chiffre (AES-256-GCM, K_seal), les code (Reed-Solomon) et les insère dans la couche SEAL.
+     *
+     * <p>Test de capacité en passe 1 : le marquage à blanc compte, position par position, les cellules qui
+     * porteraient le sceau. Si un bloc Reed-Solomon a plus de 44 octets effacés sur le jeu complet, le
+     * sceau n'est pas inséré (passe 2 sans sceau) : {@link SealOutcome.Status#INSUFFICIENT_CAPACITY}.
+     */
+    public Protection protect(Source source, MarkingKey key, OutputStream copy, byte[] sealContent) throws IOException {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(key, "clé");
         Objects.requireNonNull(copy, "sortie");
+        if (sealContent != null && sealContent.length != SealCipher.PLAINTEXT_BYTES) {
+            throw new IllegalArgumentException("contenu du sceau de " + SealCipher.PLAINTEXT_BYTES + " octets attendu");
+        }
+        var seal = sealContent == null ? null : SealBits.prepare(key, schema, sealContent);
 
-        // Passe 1 : tout valider et tout marquer à blanc, sans rien écrire.
-        var dryRun = new MarkingEngine(key, schema, parameters);
+        // Passe 1 : tout valider et tout marquer à blanc (sceau compris), sans rien écrire.
+        var dryRun = new MarkingEngine(key, schema, parameters, seal);
         var firstDigest = readAll(source, dryRun::protect);
+        var outcome = SealOutcome.NOT_REQUESTED;
+        if (seal != null) {
+            var capacity = dryRun.sealCapacity();
+            outcome = new SealOutcome(capacity.sufficient() ? SealOutcome.Status.EMBEDDED
+                    : SealOutcome.Status.INSUFFICIENT_CAPACITY, capacity.sealCells(), capacity.positionsCovered(),
+                    capacity.worstBlockErasures());
+            if (!capacity.sufficient()) {
+                seal = null;
+            }
+        }
 
         // Passe 2 : le même calcul, écrit. Il ne peut plus échouer sur le contenu, sauf si la source a changé.
-        var engine = new MarkingEngine(key, schema, parameters);
+        var engine = new MarkingEngine(key, schema, parameters, seal);
         var writer = new CsvWriter(copy, schema, format);
         String secondDigest;
         try {
@@ -120,7 +182,7 @@ public final class TupleTraceEngine {
         if (!firstDigest.equals(secondDigest)) {
             throw new MarkingRefusedException(MarkingRefusedException.Code.SOURCE_CHANGED, 0);
         }
-        return new Protection(engine.report(), secondDigest);
+        return new Protection(engine.report(), secondDigest, outcome);
     }
 
     public Individualization individualize(Path protectedSource, MarkingKey key, UUID copyId, OutputStream copy)
@@ -176,6 +238,14 @@ public final class TupleTraceEngine {
     public CopyIdentification identify(InputStream suspect, MarkingKey key, List<UUID> candidateCopies)
             throws IOException {
         return new CopyIdentifier(key, schema, parameters).identify(suspect, format, limits, candidateCopies);
+    }
+
+    /**
+     * Relit le sceau dans un extrait suspect (ou un jeu complet), au même format : votes par position,
+     * Reed-Solomon, puis AES-GCM. Le contenu rendu doit encore être vérifié par l'appelant (signature).
+     */
+    public SealReading readSeal(InputStream suspect, MarkingKey key) throws IOException {
+        return new SealReader(key, schema, parameters).read(suspect, format, limits);
     }
 
     /** Recherche le filigrane de cette clé dans un extrait suspect, au même format. */

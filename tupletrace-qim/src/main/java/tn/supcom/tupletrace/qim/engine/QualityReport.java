@@ -21,7 +21,7 @@ public record QualityReport(long tuples, long selectedRows, long watermarkRows, 
 
     /**
      * @param values            cellules non vides de la colonne
-     * @param markedCells       cellules qui portent un bit du filigrane
+     * @param markedCells       cellules qui portent un bit (filigrane, ou sceau quand il est actif)
      * @param changedCells      cellules dont la valeur a réellement changé
      * @param maxAbsoluteError  écart maximal (≤ δ ≤ T)
      * @param meanAbsoluteError écart moyen sur les cellules marquées
