@@ -30,7 +30,7 @@ import java.util.function.Supplier;
  * {@code TT_REGISTRY_KEYSTORE_PASSWORD} ; le mot de passe est lu à l'ouverture puis effacé. La clé n'est
  * jamais journalisée ni affichée.
  */
-final class RegistrySigner {
+public final class RegistrySigner {
     static final byte[] LABEL = "TupleTrace registry v1".getBytes(StandardCharsets.US_ASCII);
 
     private final UUID keyId;
@@ -99,7 +99,8 @@ final class RegistrySigner {
         return signature;
     }
 
-    static boolean verify(PublicKey publicKey, RegistryEntry entry, byte[] signature) throws GeneralSecurityException {
+    /** Vérifie la signature d'une entrée avec la clé publique du certificat REGISTRY (aussi utilisé par l'enquête). */
+    public static boolean verify(PublicKey publicKey, RegistryEntry entry, byte[] signature) throws GeneralSecurityException {
         var verifier = Signature.getInstance("Ed25519");
         verifier.initVerify(publicKey);
         verifier.update(message(entry));

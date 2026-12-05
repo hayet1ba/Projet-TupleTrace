@@ -1,0 +1,79 @@
+package tn.supcom.tupletrace.api.investigation;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.interfaces.EdECPrivateKey;
+import java.security.interfaces.EdECPublicKey;
+import java.util.Arrays;
+import java.util.function.Supplier;
+
+/**
+ * Ouvre une paire Ed25519 rangée dans {@code <répertoire>/<alias>.p12}, entrée {@code <alias>} (même
+ * convention que les clés REGISTRY de 3b-2, voir ops/registry/README.md). Le mot de passe est lu à
+ * l'ouverture puis effacé ; la clé privée n'est jamais journalisée.
+ */
+final class Ed25519Keys {
+    private Ed25519Keys() {}
+
+    /** Clé privée et clé publique du certificat. */
+    record Pair(PrivateKey privateKey, PublicKey publicKey) {
+        @Override
+        public String toString() {
+            return "Ed25519Keys.Pair[****]";
+        }
+    }
+
+    static Pair open(Path directory, Supplier<char[]> password, String alias)
+            throws IOException, GeneralSecurityException {
+        var store = load(directory, password, alias);
+        char[] secret = password.get();
+        try {
+            var privateKey = store.getKey(alias, secret);
+            var certificate = store.getCertificate(alias);
+            if (!(privateKey instanceof EdECPrivateKey ed) || !"Ed25519".equals(ed.getParams().getName())
+                    || certificate == null || !(certificate.getPublicKey() instanceof EdECPublicKey)) {
+                throw new GeneralSecurityException("clé Ed25519 attendue");
+            }
+            return new Pair(ed, certificate.getPublicKey());
+        } finally {
+            Arrays.fill(secret, '\0');
+        }
+    }
+
+    /** Seulement la clé publique du certificat (vérification d'une signature déjà enregistrée). */
+    static PublicKey publicKey(Path directory, Supplier<char[]> password, String alias)
+            throws IOException, GeneralSecurityException {
+        var certificate = load(directory, password, alias).getCertificate(alias);
+        if (certificate == null || !(certificate.getPublicKey() instanceof EdECPublicKey publicKey)
+                || !"Ed25519".equals(publicKey.getParams().getName())) {
+            throw new GeneralSecurityException("certificat Ed25519 attendu");
+        }
+        return publicKey;
+    }
+
+    private static KeyStore load(Path directory, Supplier<char[]> password, String alias)
+            throws IOException, GeneralSecurityException {
+        if (alias == null || !alias.matches("[A-Za-z0-9._-]{1,128}") || alias.startsWith(".")) {
+            throw new GeneralSecurityException("alias de clé invalide");
+        }
+        Path file = directory.resolve(alias + ".p12");
+        if (!directory.equals(file.getParent())) {
+            throw new GeneralSecurityException("alias de clé invalide");
+        }
+        char[] secret = password.get();
+        try {
+            var store = KeyStore.getInstance("PKCS12");
+            try (var in = Files.newInputStream(file)) {
+                store.load(in, secret);
+            }
+            return store;
+        } finally {
+            Arrays.fill(secret, '\0');
+        }
+    }
+}
