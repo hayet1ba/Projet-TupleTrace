@@ -11,6 +11,7 @@ import tn.supcom.tupletrace.domain.dataset.NewDatasetProtection;
 import tn.supcom.tupletrace.domain.dataset.NewDatasetVersion;
 import tn.supcom.tupletrace.domain.dataset.Sha256Digest;
 import tn.supcom.tupletrace.domain.dataset.VersionKind;
+import tn.supcom.tupletrace.domain.distribution.jdbc.ValidationRepository.SigningKey;
 import tn.supcom.tupletrace.qim.TupleTraceEngine;
 import tn.supcom.tupletrace.qim.engine.MarkingRefusedException;
 import tn.supcom.tupletrace.qim.engine.QualityReport;
@@ -31,10 +32,13 @@ import java.nio.file.StandardOpenOption;
 import java.security.DigestOutputStream;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -56,13 +60,22 @@ import java.util.function.Supplier;
  *   <li><b>Une transaction courte</b> : statut IMPORTED → PROTECTED (conditionnel, verrou de ligne :
  *       une protection concurrente obtient 409), version PROTECTED, ligne tt.dataset_protection,
  *       {@code DATASET_PROTECTED}. Tout ou rien.</li>
+ *   <li><b>Sceau caché</b> (BF-STG-01) : si l'organisation a une clé SEAL active, son contenu (cahier des
+ *       charges §6.3, {@link SealContent}) est signé hors transaction et confié au moteur, qui le chiffre et
+ *       l'insère si le jeu est assez grand. Sans clé SEAL, ou si la capacité ne suffit pas, le jeu est protégé
+ *       sans sceau ; l'état du sceau est dans {@code quality.seal}. Une clé SEAL déclarée mais illisible :
+ *       503. {@code scheme_version} vaut 2 si le sceau est inséré, 1 sinon (algorithme d'avant le sceau).</li>
  *   <li><b>Refus 4xx</b> : {@code DATASET_PROTECTION_REFUSED} dans sa propre transaction. Pour un
  *       refus déterministe du moteur seulement, le jeu passe à FAILED dans cette même transaction.</li>
  * </ol>
  */
 public final class DatasetProtectionService {
-    /** Algorithme de marquage actuel, écrit explicitement dans tt.dataset_protection.scheme_version. */
+    /** Algorithme de marquage sans sceau (couche SEAL intacte), tt.dataset_protection.scheme_version. */
     static final int SCHEME_VERSION = 1;
+    /** Même algorithme, plus le sceau caché dans la couche SEAL. */
+    static final int SCHEME_VERSION_WITH_SEAL = 2;
+    /** Versions d'algorithme que la validation et l'enquête savent relire. */
+    public static final Set<Integer> KNOWN_SCHEME_VERSIONS = Set.of(SCHEME_VERSION, SCHEME_VERSION_WITH_SEAL);
 
     /** Refus du moteur qui ne dépendent que du contenu et du schéma : réessayer donnerait le même refus. */
     public static final Set<MarkingRefusedException.Code> DETERMINISTIC = EnumSet.of(
@@ -75,10 +88,11 @@ public final class DatasetProtectionService {
     /** Résultat renvoyé au client : jamais de nom de fichier, d'empreinte ni de numéro de clé. */
     public record ProtectionResult(DatasetSummary summary, int gamma, Map<String, Object> quality) {}
 
-    private record Source(Dataset dataset, NewDatasetVersion version, DatasetSchemaDefinition schema) {}
+    private record Source(Dataset dataset, NewDatasetVersion version, DatasetSchemaDefinition schema,
+                          Optional<SigningKey> sealKey) {}
 
     private record Written(Sha256Digest copyDigest, int storageKeyVersion, int markingKeyVersion,
-                           byte[] sourceSha256, QualityReport quality) {}
+                           byte[] sourceSha256, QualityReport quality, TupleTraceEngine.SealOutcome seal) {}
 
     private final ProtectionLedger ledger;
     private final ImportLimiter limiter;
@@ -151,7 +165,7 @@ public final class DatasetProtectionService {
                 }
                 var schema = ledger.schema(db, organization, datasetId, version.content().schemaVersion())
                         .orElseThrow(() -> new DatasetProtectionException(Reason.INTEGRITY, "schéma absent"));
-                return new Source(dataset, version.content(), schema);
+                return new Source(dataset, version.content(), schema, ledger.sealKey(db, organization));
             });
         } catch (DatasetProtectionException refused) {
             throw refused;
@@ -181,6 +195,8 @@ public final class DatasetProtectionService {
             throw new DatasetProtectionException(Reason.INTEGRITY, "schéma enregistré refusé : " + refused.code());
         }
         var engine = new TupleTraceEngine(schema, CsvFormat.COMMA_DOT, CsvLimits.DEFAULT, parameters.marking());
+        byte[] sealContent = source.sealKey().isEmpty() ? null
+                : sealContent(files, source.sealKey().get(), dataset.id(), organization, original);
 
         Path temporary = null;
         Path published = null;
@@ -188,7 +204,7 @@ public final class DatasetProtectionService {
         try {
             temporary = storage(files.store()::newTemporaryFile);
             var written = writeProtected(files, engine, temporary, original,
-                    new SegmentedAeadStore.ObjectId(organization, dataset.id(), protectedId));
+                    new SegmentedAeadStore.ObjectId(organization, dataset.id(), protectedId), sealContent);
             if (!MessageDigest.isEqual(written.sourceSha256(), original.contentSha256().bytes())) {
                 throw new DatasetProtectionException(Reason.INTEGRITY, "empreinte de la source différente de la base");
             }
@@ -200,12 +216,15 @@ public final class DatasetProtectionService {
             temporary = null;
 
             var quality = QualityReportJson.of(written.quality());
+            quality.put("seal", sealJson(written.seal(), source.sealKey()));
+            boolean sealed = written.seal().status() == TupleTraceEngine.SealOutcome.Status.EMBEDDED;
             var version = new NewDatasetVersion(protectedId, organization, dataset.id(), original.versionNo() + 1,
                     original.schemaVersion(), VersionKind.PROTECTED, original.id(), original.rowCount(),
                     written.copyDigest(), storageId, written.storageKeyVersion(), SegmentedAeadStore.FORMAT_VERSION,
                     who.subject());
             var protection = new NewDatasetProtection(UUID.randomUUID(), organization, dataset.id(), original.id(),
-                    protectedId, SCHEME_VERSION, written.markingKeyVersion(), parameters.gamma(),
+                    protectedId, sealed ? SCHEME_VERSION_WITH_SEAL : SCHEME_VERSION, written.markingKeyVersion(),
+                    parameters.gamma(),
                     original.contentSha256(), QualityReportJson.text(quality), who.subject());
             try {
                 transactions.run(db -> {
@@ -240,9 +259,42 @@ public final class DatasetProtectionService {
         }
     }
 
+    /**
+     * Contenu signé du sceau, préparé avant le marquage. La clé privée n'est gardée que le temps de signer ;
+     * une clé SEAL déclarée mais illisible (fichier, mot de passe, type) donne 503 : jamais de sceau
+     * silencieusement absent quand l'organisation en attend un.
+     */
+    private static byte[] sealContent(ProtectionStorage files, SigningKey key, UUID datasetId, UUID organization,
+                                      NewDatasetVersion original) {
+        try {
+            var pair = files.seals().open(key.storeAlias());
+            return SealContent.build(datasetId, organization, original.contentSha256().bytes(), Instant.now(),
+                    key.keyId(), pair.privateKey(), pair.publicKey());
+        } catch (IOException | GeneralSecurityException | RuntimeException unavailable) {
+            throw new DatasetProtectionException(Reason.UNAVAILABLE, "clé SEAL indisponible", unavailable);
+        }
+    }
+
+    /** État du sceau pour le rapport de qualité (enregistré et renvoyé) ; jamais de clé ni de contenu. */
+    static Map<String, Object> sealJson(TupleTraceEngine.SealOutcome outcome, Optional<SigningKey> key) {
+        var seal = new LinkedHashMap<String, Object>();
+        if (key.isEmpty()) {
+            seal.put("status", "NO_SEAL_KEY");
+            return seal;
+        }
+        seal.put("status", outcome.status().name());
+        seal.put("keyId", outcome.status() == TupleTraceEngine.SealOutcome.Status.EMBEDDED
+                ? key.get().keyId().toString() : null);
+        seal.put("sealCells", outcome.sealCells());
+        seal.put("positionsCovered", outcome.positionsCovered());
+        seal.put("worstBlockErasures", outcome.worstBlockErasures());
+        return seal;
+    }
+
     /** Marque la source (deux passes) et écrit la copie, chiffrée, dans {@code temporary}. */
     private Written writeProtected(ProtectionStorage files, TupleTraceEngine engine, Path temporary,
-                                   NewDatasetVersion original, SegmentedAeadStore.ObjectId protectedObject) {
+                                   NewDatasetVersion original, SegmentedAeadStore.ObjectId protectedObject,
+                                   byte[] sealContent) {
         var sourceObject = new SegmentedAeadStore.ObjectId(original.organizationId(), original.datasetId(),
                 original.id());
         try (var channel = FileChannel.open(temporary, StandardOpenOption.WRITE);
@@ -251,12 +303,13 @@ public final class DatasetProtectionService {
             var sha256 = MessageDigest.getInstance("SHA-256");
             var encrypted = files.store().encrypt(file, protectedObject);
             var copy = new DigestOutputStream(encrypted, sha256);
-            var protection = engine.protect(() -> openSource(files, original, sourceObject), key.key(), copy);
+            var protection = engine.protect(() -> openSource(files, original, sourceObject), key.key(), copy,
+                    sealContent);
             copy.flush();
             encrypted.finish();
             channel.force(true);
             return new Written(Sha256Digest.of(sha256.digest()), encrypted.keyVersion(), key.version(),
-                    HexFormat.of().parseHex(protection.sourceSha256()), protection.quality());
+                    HexFormat.of().parseHex(protection.sourceSha256()), protection.quality(), protection.seal());
         } catch (MarkingRefusedException refused) {
             if (DETERMINISTIC.contains(refused.code())) {
                 throw new DatasetProtectionException(Reason.MARKING_REFUSED,

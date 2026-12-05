@@ -55,8 +55,6 @@ import java.util.function.Supplier;
  * PENDING et le motif est gardé en mémoire ({@code validation.lastFailure}).
  */
 final class DistributionValidationService {
-    /** Seul algorithme de marquage connu (tt.dataset_protection.scheme_version). */
-    static final int SCHEME_VERSION = 1;
     private static final Set<String> REFUSED_BY_DATABASE = Set.of("42501", "23514", "23503", "23505");
     private static final System.Logger LOG = System.getLogger(DistributionValidationService.class.getName());
 
@@ -110,7 +108,8 @@ final class DistributionValidationService {
             throw new DistributionException(Reason.FORBIDDEN, "le validateur est le préparateur");
         }
         var source = read.source();
-        if (!source.protectionFound() || source.schemeVersion() != SCHEME_VERSION || read.schema() == null) {
+        if (!source.protectionFound() || read.schema() == null
+                || !DatasetProtectionService.KNOWN_SCHEME_VERSIONS.contains(source.schemeVersion())) {
             LOG.log(System.Logger.Level.ERROR, "Distribution {0} : protection ou schéma incohérent", distributionId);
             throw new DistributionException(Reason.UNAVAILABLE, "source incohérente (intégrité)");
         }

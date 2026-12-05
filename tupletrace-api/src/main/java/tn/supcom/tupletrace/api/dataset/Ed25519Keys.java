@@ -1,4 +1,4 @@
-package tn.supcom.tupletrace.api.investigation;
+package tn.supcom.tupletrace.api.dataset;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -13,22 +13,22 @@ import java.util.Arrays;
 import java.util.function.Supplier;
 
 /**
- * Ouvre une paire Ed25519 rangée dans {@code <répertoire>/<alias>.p12}, entrée {@code <alias>} (même
- * convention que les clés REGISTRY de 3b-2, voir ops/registry/README.md). Le mot de passe est lu à
+ * Ouvre une paire Ed25519 rangée dans {@code <répertoire>/<alias>.p12}, entrée {@code <alias>} : même
+ * convention pour les clés REGISTRY, REPORT et SEAL (voir ops/registry, ops/investigation, ops/seal). Le mot de passe est lu à
  * l'ouverture puis effacé ; la clé privée n'est jamais journalisée.
  */
-final class Ed25519Keys {
+public final class Ed25519Keys {
     private Ed25519Keys() {}
 
     /** Clé privée et clé publique du certificat. */
-    record Pair(PrivateKey privateKey, PublicKey publicKey) {
+    public record Pair(PrivateKey privateKey, PublicKey publicKey) {
         @Override
         public String toString() {
             return "Ed25519Keys.Pair[****]";
         }
     }
 
-    static Pair open(Path directory, Supplier<char[]> password, String alias)
+    public static Pair open(Path directory, Supplier<char[]> password, String alias)
             throws IOException, GeneralSecurityException {
         var store = load(directory, password, alias);
         char[] secret = password.get();
@@ -46,7 +46,7 @@ final class Ed25519Keys {
     }
 
     /** Seulement la clé publique du certificat (vérification d'une signature déjà enregistrée). */
-    static PublicKey publicKey(Path directory, Supplier<char[]> password, String alias)
+    public static PublicKey publicKey(Path directory, Supplier<char[]> password, String alias)
             throws IOException, GeneralSecurityException {
         var certificate = load(directory, password, alias).getCertificate(alias);
         if (certificate == null || !(certificate.getPublicKey() instanceof EdECPublicKey publicKey)
