@@ -93,10 +93,28 @@ public final class DistributionPreparationService {
      */
     public Detail cancel(BusinessTransactions transactions, AccessTokens.Identity who, UUID correlation,
                          UUID distributionId) {
+        return cancel(transactions, who, correlation, distributionId, id -> false);
+    }
+
+    /**
+     * Même annulation, refusée (409) si une validation de cette distribution est en cours. L'ordre compte :
+     * d'abord la distribution, lue filtrée par l'organisation (absente ou d'une autre organisation : 404),
+     * ensuite seulement la validation en cours. Interroger le suivi des validations en premier laisserait
+     * un utilisateur d'une autre organisation distinguer un 409 d'un 404 (anti-IDOR).
+     */
+    Detail cancel(BusinessTransactions transactions, AccessTokens.Identity who, UUID correlation,
+                  UUID distributionId, java.util.function.Predicate<UUID> validationRunning) {
         RecipientService.requireIdentity(who, correlation);
         Objects.requireNonNull(distributionId, "distribution");
+        Objects.requireNonNull(validationRunning, "suivi des validations");
         UUID organization = who.organization();
         return Operations.run(transactions, "annulation d'une distribution", db -> {
+            if (store.distribution(db, organization, distributionId).isEmpty()) {
+                throw new DistributionException(Reason.NOT_FOUND, "distribution absente");
+            }
+            if (validationRunning.test(distributionId)) {
+                throw new DistributionException(Reason.CONFLICT, "validation en cours");
+            }
             boolean cancelled;
             try {
                 cancelled = store.cancel(db, organization, distributionId, who.subject());
