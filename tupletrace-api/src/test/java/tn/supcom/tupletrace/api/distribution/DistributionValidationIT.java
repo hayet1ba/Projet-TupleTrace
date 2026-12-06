@@ -113,6 +113,8 @@ class DistributionValidationIT {
     private UUID dest2;
     private UUID profile1;
     private UUID profile2;
+    private UUID investigator;
+    private String reportAlias;
 
     private static String required(String name) {
         var value = System.getenv(name);
@@ -232,6 +234,8 @@ class DistributionValidationIT {
         writeSecretKeyStore(keyDir.resolve(MarkingKeys.FILE_NAME), "tt-marking-v1");
         registryAlias = "registry-it-" + UUID.randomUUID();
         writeRegistryKeyStore(keyDir, registryAlias);
+        reportAlias = "report-it-" + UUID.randomUUID();
+        writeRegistryKeyStore(keyDir, reportAlias);         // même procédure keytool Ed25519 (ops/investigation)
         var environment = Map.of("TT_KEY_DIR", keyDir.toString(), "TT_DATASET_DIR", dataDir.toString(),
                 "TT_DATASET_KEYSTORE_PASSWORD", PASSWORD, "TT_MARKING_KEYSTORE_PASSWORD", PASSWORD,
                 "TT_REGISTRY_KEYSTORE_PASSWORD", PASSWORD, "TT_VALIDATION_TIMEOUT_MINUTES", "5");
@@ -249,8 +253,11 @@ class DistributionValidationIT {
             dual = user(db, org, "GESTIONNAIRE", "PROPRIETAIRE");
             dest1 = user(db, org, "DESTINATAIRE");
             dest2 = user(db, org, "DESTINATAIRE");
+            investigator = user(db, org, "ENQUETEUR");
             execute(db, "INSERT INTO tt.signing_key_version(organization_id,purpose,version,store_alias,status)"
                     + " VALUES (?,'REGISTRY',1,?,'ACTIVE')", org, registryAlias);
+            execute(db, "INSERT INTO tt.signing_key_version(organization_id,purpose,version,store_alias,status)"
+                    + " VALUES (?,'REPORT',1,?,'ACTIVE')", org, reportAlias);
             db.commit();
         }
         profile1 = profile(dest1);
@@ -468,6 +475,93 @@ class DistributionValidationIT {
             assertEquals(CopyIdentification.Verdict.IDENTIFIEE, identified.verdict());
             assertEquals(copy, identified.copyId());
         }
+    }
+
+    /**
+     * Enquête de bout en bout sur la base : une copie téléchargée par le destinataire 1 fuit (lignes dans un
+     * autre ordre) ; l'enquêteur retrouve la copie et son destinataire dans le registre signé, le rapport est
+     * signé par la clé REPORT et vérifiable avec son certificat, l'audit INVESTIGATION_COMPLETED est écrit,
+     * l'extrait temporaire est supprimé, et une autre organisation ne voit pas le jeu (404, sans audit).
+     */
+    @Test
+    void anInvestigatorTracesALeakedCopyToItsRecipientWithASignedReport() throws Exception {
+        var data = protectedDataset(false);
+        UUID distribution = prepare(manager, data.dataset(), List.of(profile1, profile2));
+        assertEquals(DistributionState.VALIDATED, validateAndWait(distribution, UUID.randomUUID()));
+        var copyService = new CopyService(CopyStore.jdbc(), () -> CopyContents.of(store));
+        var recipient = new AccessTokens.Identity(dest1, UUID.randomUUID(), Instant.now().plusSeconds(600), org, null,
+                "copies:download");
+        var ofThisDistribution = copiesOf(distribution);
+        UUID copy = copyService.list(transactions, recipient).stream().map(c -> c.id())
+                .filter(ofThisDistribution::contains).findFirst().orElseThrow();
+        var link = copyService.createLink(transactions, recipient, UUID.randomUUID(), copy, JSON,
+                new ByteArrayInputStream("{\"maxUses\":1,\"ttlMinutes\":10}".getBytes(StandardCharsets.UTF_8)));
+        var out = new ByteArrayOutputStream();
+        copyService.download(transactions, recipient, UUID.randomUUID(), Optional.of(copy), link.token()).writeTo(out);
+        var lines = new ArrayList<>(out.toString(StandardCharsets.UTF_8).lines().toList());
+        var leak = new StringBuilder(lines.removeFirst()).append('\n');
+        java.util.Collections.reverse(lines);
+        lines.forEach(line -> leak.append(line).append('\n'));
+
+        var environment = Map.of("TT_KEY_DIR", keyDir.toString(), "TT_DATASET_DIR", dataDir.toString(),
+                "TT_DATASET_KEYSTORE_PASSWORD", PASSWORD, "TT_MARKING_KEYSTORE_PASSWORD", PASSWORD,
+                "TT_REGISTRY_KEYSTORE_PASSWORD", PASSWORD, "TT_REPORT_KEYSTORE_PASSWORD", PASSWORD);
+        var investigations = tn.supcom.tupletrace.api.investigation.InvestigationService.fromEnvironment(environment::get);
+        var who = new AccessTokens.Identity(investigator, UUID.randomUUID(), Instant.now().plusSeconds(600), org, null,
+                "investigations:run");
+        UUID correlation = UUID.randomUUID();
+        var before = files();
+        var signed = investigations.investigate(transactions, who, correlation, data.dataset(), "text/csv",
+                new ByteArrayInputStream(leak.toString().getBytes(StandardCharsets.UTF_8)));
+
+        var report = signed.report();
+        assertEquals("COPY_IDENTIFIED", report.get("conclusion"));
+        @SuppressWarnings("unchecked")
+        var identified = (Map<String, Object>) ((Map<String, Object>) report.get("identification")).get("copy");
+        assertEquals(copy.toString(), identified.get("copyId"));
+        assertEquals(profile1.toString(), identified.get("recipientId"));
+        assertEquals(dest1.toString(), identified.get("recipientUserId"));
+        assertEquals(distribution.toString(), identified.get("distributionId"));
+        @SuppressWarnings("unchecked")
+        var registry = (Map<String, Object>) identified.get("registry");
+        assertEquals(Boolean.TRUE, registry.get("signatureVerified"), "entrée du registre revérifiée");
+        assertEquals(Boolean.FALSE, registry.get("corrected"));
+        @SuppressWarnings("unchecked")
+        var seal = (Map<String, Object>) report.get("seal");
+        assertEquals("NOT_EXPECTED", seal.get("status"), "protection sans sceau (scheme_version 1)");
+
+        // Signature du rapport vérifiée hors du service, avec le certificat REPORT (ops/investigation/README.md).
+        var keyStore = KeyStore.getInstance("PKCS12");
+        try (var in = Files.newInputStream(keyDir.resolve(reportAlias + ".p12"))) {
+            keyStore.load(in, PASSWORD.toCharArray());
+        }
+        var verifier = java.security.Signature.getInstance("Ed25519");
+        verifier.initVerify(keyStore.getCertificate(reportAlias).getPublicKey());
+        verifier.update("TupleTrace investigation report v1".getBytes(StandardCharsets.US_ASCII));
+        verifier.update((byte) 0);
+        verifier.update(signed.reportBytes());
+        assertTrue(verifier.verify(signed.signature()), "rapport signé par la clé REPORT de l'organisation");
+
+        assertEquals(List.of("INVESTIGATION_COMPLETED " + investigator + " " + data.dataset()), auditOf(correlation));
+        assertEquals(before, files(), "l'extrait temporaire chiffré est supprimé");
+
+        // Isolation : un enquêteur d'une autre organisation ne voit pas le jeu (404), et rien n'est audité.
+        UUID otherOrg;
+        UUID foreigner;
+        try (var db = migrator()) {
+            otherOrg = UUID.fromString(scalar(db, "INSERT INTO tt.organization(name,status) VALUES (?, 'ACTIVE') RETURNING id",
+                    "Autre " + UUID.randomUUID()));
+            foreigner = user(db, otherOrg, "ENQUETEUR");
+        }
+        var outsider = new AccessTokens.Identity(foreigner, UUID.randomUUID(), Instant.now().plusSeconds(600), otherOrg,
+                null, "investigations:run");
+        UUID refusedCorrelation = UUID.randomUUID();
+        var refused = assertThrows(tn.supcom.tupletrace.api.investigation.InvestigationException.class,
+                () -> investigations.investigate(transactions, outsider, refusedCorrelation, data.dataset(), "text/csv",
+                        new ByteArrayInputStream(leak.toString().getBytes(StandardCharsets.UTF_8))));
+        assertEquals(tn.supcom.tupletrace.api.investigation.InvestigationException.Reason.NOT_FOUND, refused.reason());
+        assertEquals(List.of(), auditOf(refusedCorrelation));
+        assertEquals(before, files());
     }
 
     @Test

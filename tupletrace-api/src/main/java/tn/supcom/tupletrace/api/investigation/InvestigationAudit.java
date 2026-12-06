@@ -8,9 +8,8 @@ import java.util.UUID;
 
 /**
  * Écrit l'événement d'audit d'une enquête terminée (SR-LOG-03), cible = le jeu, dans la transaction
- * fournie. Le vocabulaire d'audit appartient à l'IAM (AuditTrail.Event, Chaima) : la ressource branchera
- * ici {@code AuditTrail.append(db, who, Event.INVESTIGATION_COMPLETED, dataset, correlation)} dès que
- * l'événement existera. Aucun rapport n'est rendu si cette écriture échoue (échec fermé).
+ * fournie : {@code INVESTIGATION_COMPLETED} en production ({@link InvestigationAuditTrail}), une doublure dans
+ * les tests unitaires. Aucun rapport n'est rendu si cette écriture échoue (échec fermé).
  */
 @FunctionalInterface
 interface InvestigationAudit {
