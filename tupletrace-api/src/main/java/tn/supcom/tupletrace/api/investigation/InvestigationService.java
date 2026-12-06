@@ -86,6 +86,16 @@ public final class InvestigationService {
                 Clock.systemUTC());
     }
 
+    /**
+     * Service complet sur la base (dépôt JDBC, audit réel), ressources lues dans {@code environment} avec les
+     * mêmes variables que la production ({@link InvestigationEnvironment}) : pour les tests d'intégration.
+     */
+    public static InvestigationService fromEnvironment(java.util.function.Function<String, String> environment) {
+        var resources = InvestigationEnvironment.build(environment);
+        return new InvestigationService(InvestigationStore.jdbc(), new InvestigationAuditTrail(),
+                new InvestigationLimiter(), () -> resources, Clock.systemUTC());
+    }
+
     public SignedReport investigate(BusinessTransactions transactions, AccessTokens.Identity who, UUID correlation,
                                     UUID datasetId, String contentType, InputStream body) {
         Objects.requireNonNull(who, "identité");

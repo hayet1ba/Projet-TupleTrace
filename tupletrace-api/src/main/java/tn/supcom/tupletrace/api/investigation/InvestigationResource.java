@@ -31,12 +31,13 @@ import java.util.UUID;
 
 /**
  * Enquête sur un extrait suspect (BF-INV) : {@code POST /api/investigations/{datasetId}}, corps
- * {@code text/csv}, scope {@code investigations:run}, rôle ENQUETEUR. Réponse 200 : le rapport signé
- * (docs/contrat-enquete.md).
+ * {@code text/csv}, scope {@code investigations:run}, rôle statutaire ENQUETEUR et permission RBAC
+ * {@code perm:investigations:run} (V20). Réponse 200 : le rapport signé (docs/contrat-enquete.md).
  *
  * <p>Même schéma de sécurité que les autres ressources métier : web.xml et AccountAuthentication (IAM)
  * filtrent jeton, scope, rôle et compte actif ; ici {@code @DenyAll} par défaut, {@code @RolesAllowed}
- * appliqué par le conteneur EJB, puis nouvelle vérification du scope. Un jeu d'une autre organisation est
+ * appliqué par le conteneur EJB, puis nouvelle vérification du scope et de la permission dynamique (comme
+ * pour les distributions : rôle statutaire ET permission). Un jeu d'une autre organisation est
  * introuvable (404). Transactions gérées par le bean : le service ouvre deux transactions courtes (lecture,
  * puis audit) et fait le travail lourd entre les deux, hors transaction.
  *
@@ -49,6 +50,8 @@ import java.util.UUID;
 @Path("/investigations")
 public class InvestigationResource {
     static final String SCOPE = "investigations:run";
+    /** Groupe posé par l'IAM quand la permission RBAC est accordée au rôle (tt.rbac_permissions). */
+    static final String PERMISSION = "perm:" + SCOPE;
     static final String RETRY_AFTER_SECONDS = "30";
     private static final System.Logger LOG = System.getLogger(InvestigationResource.class.getName());
 
@@ -64,7 +67,7 @@ public class InvestigationResource {
     public Response investigate(@Context HttpServletRequest request, @PathParam("datasetId") String datasetId,
                                 @HeaderParam(HttpHeaders.CONTENT_TYPE) String contentType, InputStream body) {
         var who = (AccessTokens.Identity) request.getAttribute(AccessTokens.Identity.class.getName());
-        if (!mayUse(who)) {
+        if (!mayUse(who) || !request.isUserInRole(PERMISSION)) {
             return refusal(403);
         }
         if (request.getQueryString() != null) {

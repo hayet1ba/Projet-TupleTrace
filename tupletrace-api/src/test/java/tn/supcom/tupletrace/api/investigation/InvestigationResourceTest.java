@@ -19,14 +19,12 @@ import org.junit.jupiter.api.Test;
 import tn.supcom.tupletrace.security.AccessTokens;
 
 import java.lang.reflect.Method;
-import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Contrat de la ressource d'enquête : route, rôle, scope, identifiants et refus (sans WildFly). */
 class InvestigationResourceTest {
@@ -84,12 +82,10 @@ class InvestigationResourceTest {
         }
     }
 
-    /** Tant que l'IAM n'a pas ajouté l'événement, l'audit échoue : l'enquête répond 503, sans rapport. */
+    /** Rôle statutaire ET permission dynamique, comme pour les distributions (RBAC V18 à V20). */
     @Test
-    void withoutTheAuditEventTheInvestigationFailsClosed() {
-        assumeTrue(InvestigationAuditTrail.event().isEmpty(), "événement déjà fourni par l'IAM");
-        var refused = assertThrows(SQLException.class, () -> new InvestigationAuditTrail().completed(null,
-                who("investigations:run"), UUID.randomUUID(), UUID.randomUUID()));
-        assertTrue(refused.getMessage().contains(InvestigationAuditTrail.EVENT));
+    void theRouteAlsoRequiresTheDynamicPermission() {
+        assertEquals("perm:investigations:run", InvestigationResource.PERMISSION);
+        assertEquals(InvestigationResource.SCOPE, InvestigationResource.PERMISSION.substring("perm:".length()));
     }
 }

@@ -1,6 +1,6 @@
 # Contrat de l'enquête (proposition)
 
-Statut : **service et ressource codés et testés** (`InvestigationResource`, `tupletrace-api/.../investigation`). La route reste **fermée (403)** tant que l'IAM n'émet pas le scope `investigations:run` (migration V20 de Chaima). Elle répond 503 tant que l'événement d'audit `INVESTIGATION_COMPLETED` n'existe pas : jamais d'enquête sans trace d'audit. Voir « Dépendances » en bas.
+Statut : **service, ressource et audit codés et testés** (`InvestigationResource`, `tupletrace-api/.../investigation`), test d'intégration PostgreSQL dans `DistributionValidationIT`. La route reste **fermée (403)** tant que la couche IAM (lot V20 de Cheima) n'émet pas le scope `investigations:run` et n'admet pas la route : voir « Dépendances » en bas.
 
 ## Route
 
@@ -8,7 +8,7 @@ Statut : **service et ressource codés et testés** (`InvestigationResource`, `t
 
 | | |
 |---|---|
-| Rôle | `ENQUETEUR` (`@RolesAllowed("ENQUETEUR")`, plus la permission RBAC de l'IAM) |
+| Rôle | `ENQUETEUR` (`@RolesAllowed("ENQUETEUR")`) **et** permission RBAC `perm:investigations:run`, revérifiée dans la ressource |
 | Scope OAuth | `investigations:run`, revérifié dans la ressource |
 | MFA récente | non exigée (README : l'enquêteur n'est pas un rôle MFA) |
 | Corps | l'extrait suspect brut, `Content-Type: text/csv` (charset accepté), 50 Mio au plus |
@@ -127,10 +127,14 @@ Les valeurs `n`, `k`, p-valeur et seuils viennent **toujours** du serveur (SR-IN
 - **Identification** : vote par bit, test binomial par candidat au seuil α/N avec α = 10⁻³ (Bonferroni entre les N ≤ 30 copies), m ≥ 16 positions décidées, part de votes contraires ≤ 0,15 (au-delà : mélange de copies). Voir [qim-empreinte.md](qim-empreinte.md).
 - **Traçabilité** : les candidats sont lus dans le **registre signé** (entrées `COPY_ISSUED` de la version protégée), pas seulement dans la table des copies ; la signature Ed25519 de l'entrée identifiée est revérifiée avec le certificat REGISTRY avant toute attribution.
 
-## Dépendances (IAM, Chaima, migration V20)
+## Dépendances
 
-1. Scope `investigations:run` accepté par `tt.oauth_interaction`, et permission RBAC pour le rôle `ENQUETEUR`.
-2. Route `POST /api/investigations/{uuid}` admise par `AccountAuthentication`/`AuthorizationService` et `web.xml` pour ce scope et ce rôle (pas de MFA récente).
-3. Événement d'audit `INVESTIGATION_COMPLETED` dans `AuditTrail.Event`. Si l'espace de noms `INVESTIGATION_` est fermé dans la base comme `DATASET_` ou `DISTRIBUTION_`, l'ajouter aussi à la contrainte SQL. `InvestigationAuditTrail` le trouve par son nom : aucun changement du côté métier.
+**Déjà fait (métier) :** `INVESTIGATION_COMPLETED` dans `AuditTrail.Event`, sans migration, puisque aucune contrainte SQL ne ferme l'espace de noms `INVESTIGATION_` et que `tt.append_audit_event` n'a pas de liste blanche. Permission `perm:investigations:run` exigée dans la ressource, en plus du rôle et du scope. Test d'intégration du service sur PostgreSQL : rapport signé vérifié avec le certificat REPORT, audit, isolation entre organisations, extrait temporaire supprimé.
 
-Après la fusion de V20 : attentes d'`OAuthHttpsChecks` pour cette route, et test d'intégration PostgreSQL de l'enquête.
+**Lot V20 (IAM, Cheima) :**
+
+1. Scope `investigations:run` accepté par `tt.oauth_interaction` et délivrable à un `ENQUETEUR` qui a la permission.
+2. Permission RBAC `investigations:run`, attribuée au rôle `ENQUETEUR`.
+3. Admission de la route par l'IAM : `AccountAuthentication.scopeAllows` pour `POST /api/investigations/{uuid}` avec ce scope, `AuthorizationService.allows` (rôle `ENQUETEUR` et permission, pas de MFA récente), et `web.xml` (contrainte sur `/api/investigations/*`, `security-role` `perm:investigations:run`).
+
+**Après V20 (métier) :** attentes d'`OAuthHttpsChecks` pour cette route, et qualification HTTPS de bout en bout.
