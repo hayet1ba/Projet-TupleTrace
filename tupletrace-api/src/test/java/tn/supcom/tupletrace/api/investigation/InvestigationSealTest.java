@@ -233,6 +233,11 @@ class InvestigationSealTest {
             public List<SigningKey> sealKeys(Connection db, UUID organization) {
                 return sealKeyList;
             }
+
+            @Override
+            public boolean investigationAllowed(Connection db, UUID subject, UUID organization) {
+                return true;
+            }
         };
         var resources = new InvestigationResources() {
             @Override
@@ -267,7 +272,7 @@ class InvestigationSealTest {
                 return work.run(null);
             }
         };
-        var service = new InvestigationService(store, (db, who, dataset, correlation) -> { }, new InvestigationLimiter(),
+        var service = new InvestigationService(store, (db, who, outcome, dataset, correlation) -> { }, new InvestigationLimiter(),
                 () -> resources, CLOCK);
         var who = new AccessTokens.Identity(UUID.randomUUID(), UUID.randomUUID(), CLOCK.instant().plusSeconds(600), ORG,
                 null, "investigations:run");

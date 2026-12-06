@@ -119,6 +119,22 @@ public final class InvestigationRepository {
         }
     }
 
+    /**
+     * Le compte a-t-il encore la permission {@code investigations:run} (V20) dans l'organisation ?
+     * {@code tt.rbac_allowed} (V18) n'est vrai que pour un compte et une organisation actifs, par un rôle qui
+     * porte la permission activée — V20 ne permet de la lier qu'au rôle ENQUETEUR — et verrouille ces lignes
+     * jusqu'à la fin de la transaction : une révocation concurrente attend le commit.
+     */
+    public boolean investigationAllowed(Connection connection, UUID subject, UUID organizationId) throws SQLException {
+        try (var query = connection.prepareStatement("SELECT tt.rbac_allowed(?, ?, 'investigations:run')")) {
+            query.setObject(1, Objects.requireNonNull(subject, "acteur"));
+            query.setObject(2, Objects.requireNonNull(organizationId, "organisation"));
+            try (var rows = query.executeQuery()) {
+                return rows.next() && rows.getBoolean(1);
+            }
+        }
+    }
+
     /** La clé REPORT active de l'organisation (signature des rapports, SR-NRP-02), ou vide. */
     public Optional<SigningKey> activeReportKey(Connection connection, UUID organizationId) throws SQLException {
         try (var query = connection.prepareStatement("""

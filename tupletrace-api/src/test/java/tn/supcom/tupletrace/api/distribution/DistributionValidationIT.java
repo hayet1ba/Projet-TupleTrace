@@ -545,6 +545,18 @@ class DistributionValidationIT {
         assertEquals(List.of("INVESTIGATION_COMPLETED " + investigator + " " + data.dataset()), auditOf(correlation));
         assertEquals(before, files(), "l'extrait temporaire chiffré est supprimé");
 
+        // Sans le rôle ENQUETEUR (donc sans la permission V20), tt.rbac_allowed refuse la remise : 403, aucun
+        // rapport, ACCESS_DENIED audité, extrait supprimé.
+        var notInvestigator = new AccessTokens.Identity(owner, UUID.randomUUID(), Instant.now().plusSeconds(600), org,
+                null, "investigations:run");
+        UUID deniedCorrelation = UUID.randomUUID();
+        var forbidden = assertThrows(tn.supcom.tupletrace.api.investigation.InvestigationException.class,
+                () -> investigations.investigate(transactions, notInvestigator, deniedCorrelation, data.dataset(),
+                        "text/csv", new ByteArrayInputStream(leak.toString().getBytes(StandardCharsets.UTF_8))));
+        assertEquals(tn.supcom.tupletrace.api.investigation.InvestigationException.Reason.FORBIDDEN, forbidden.reason());
+        assertEquals(List.of("ACCESS_DENIED " + owner + " " + data.dataset()), auditOf(deniedCorrelation));
+        assertEquals(before, files());
+
         // Isolation : un enquêteur d'une autre organisation ne voit pas le jeu (404), et rien n'est audité.
         UUID otherOrg;
         UUID foreigner;

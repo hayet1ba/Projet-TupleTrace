@@ -1,6 +1,6 @@
 # Contrat de l'enquête (proposition)
 
-Statut : **service, ressource et audit codés et testés** (`InvestigationResource`, `tupletrace-api/.../investigation`), test d'intégration PostgreSQL dans `DistributionValidationIT`. La route reste **fermée (403)** tant que la couche IAM (lot V20 de Cheima) n'émet pas le scope `investigations:run` et n'admet pas la route : voir « Dépendances » en bas.
+Statut : **route ouverte et qualifiée**. V20 (Cheima) délivre le scope `investigations:run` au rôle `ENQUETEUR` qui a la permission, et l'IAM admet la route. Côté métier : ressource, service, audit, revérification de la permission avant la remise du rapport, test d'intégration PostgreSQL (`DistributionValidationIT`) et qualification HTTPS de bout en bout (`OAuthHttpsChecks`).
 
 ## Route
 
@@ -22,7 +22,7 @@ Le corps est l'extrait tel qu'il a été trouvé : en-tête obligatoire (noms de
 |---|---|
 | 200 | Rapport signé (ci-dessous), **y compris** pour `NO_MARK` et `INDETERMINATE` |
 | 400 | Flux interrompu, paramètre de requête |
-| 403 | Scope ou rôle absent |
+| 403 | Scope, rôle ou permission absents ; ou rôle ou permission retirés **pendant** le calcul (revérifiés avant la remise : aucun rapport, `ACCESS_DENIED` audité) |
 | 404 | Jeu inexistant ou d'une autre organisation |
 | 409 | Jeu jamais protégé |
 | 413 | Extrait au-delà de 50 Mio |
@@ -127,14 +127,19 @@ Les valeurs `n`, `k`, p-valeur et seuils viennent **toujours** du serveur (SR-IN
 - **Identification** : vote par bit, test binomial par candidat au seuil α/N avec α = 10⁻³ (Bonferroni entre les N ≤ 30 copies), m ≥ 16 positions décidées, part de votes contraires ≤ 0,15 (au-delà : mélange de copies). Voir [qim-empreinte.md](qim-empreinte.md).
 - **Traçabilité** : les candidats sont lus dans le **registre signé** (entrées `COPY_ISSUED` de la version protégée), pas seulement dans la table des copies ; la signature Ed25519 de l'entrée identifiée est revérifiée avec le certificat REGISTRY avant toute attribution.
 
-## Dépendances
+## Autorisation et remise du rapport
 
-**Déjà fait (métier) :** `INVESTIGATION_COMPLETED` dans `AuditTrail.Event`, sans migration, puisque aucune contrainte SQL ne ferme l'espace de noms `INVESTIGATION_` et que `tt.append_audit_event` n'a pas de liste blanche. Permission `perm:investigations:run` exigée dans la ressource, en plus du rôle et du scope. Test d'intégration du service sur PostgreSQL : rapport signé vérifié avec le certificat REPORT, audit, isolation entre organisations, extrait temporaire supprimé.
+1. **Entrée (IAM, V20)** : jeton portant le scope `investigations:run`, délivré seulement à un `ENQUETEUR` qui a la permission ; route admise par `AccountAuthentication`, `AuthorizationService` et `web.xml`.
+2. **Ressource** : `@RolesAllowed("ENQUETEUR")`, puis scope et permission `perm:investigations:run` revérifiés.
+3. **Remise** : le calcul peut durer. Dans la transaction qui écrit l'audit, `tt.rbac_allowed(enquêteur, organisation, 'investigations:run')` revérifie le rôle et la permission, et **verrouille** la liaison jusqu'au commit.
+    - Retirés entre-temps : `ACCESS_DENIED` est audité dans une transaction séparée, la réponse est 403, et aucun rapport n'est rendu.
+    - Une révocation concurrente attend le commit, puis s'applique aux enquêtes suivantes.
 
-**Lot V20 (IAM, Cheima) :**
+## Qualification
 
-1. Scope `investigations:run` accepté par `tt.oauth_interaction` et délivrable à un `ENQUETEUR` qui a la permission.
-2. Permission RBAC `investigations:run`, attribuée au rôle `ENQUETEUR`.
-3. Admission de la route par l'IAM : `AccountAuthentication.scopeAllows` pour `POST /api/investigations/{uuid}` avec ce scope, `AuthorizationService.allows` (rôle `ENQUETEUR` et permission, pas de MFA récente), et `web.xml` (contrainte sur `/api/investigations/*`, `security-role` `perm:investigations:run`).
-
-**Après V20 (métier) :** attentes d'`OAuthHttpsChecks` pour cette route, et qualification HTTPS de bout en bout.
+| Niveau | Test | Ce qui est vérifié |
+| --- | --- | --- |
+| Unitaire | `InvestigationServiceTest`, `InvestigationSealTest`, `InvestigationResourceTest` | Conclusions, Bonferroni, sceau, refus, permission retirée pendant le calcul |
+| PostgreSQL | `DistributionValidationIT` | Copie qui fuit, retrouvée par le registre signé ; signature du rapport vérifiée avec le certificat REPORT ; `INVESTIGATION_COMPLETED` ; refus par `tt.rbac_allowed` (`ACCESS_DENIED`) ; 404 pour une autre organisation |
+| HTTPS (WildFly de la CI) | `OAuthHttpsChecks` (passage normal) | 401, CORS, scope refusé à un non-enquêteur, 404 sans audit, 415, 400, 403, permission ou rôle retirés avec le même jeton (403 audité) |
+| HTTPS de bout en bout | `OAuthHttpsChecks --investigation-flow` | Import, protection, destinataire, distribution, validation, téléchargement, enquête : copie et destinataire retrouvés, rapport vérifié avec le certificat, audit, autre organisation en 404 |

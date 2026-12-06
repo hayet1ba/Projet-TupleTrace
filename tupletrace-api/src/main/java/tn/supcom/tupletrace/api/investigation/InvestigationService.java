@@ -50,7 +50,9 @@ import java.util.function.Supplier;
  *       protection est reconnue, identification parmi ses copies (au plus 30), puis revérification de la
  *       signature Ed25519 de l'entrée du registre de la copie identifiée.</li>
  *   <li>Rapport (ordre de champs fixe), signé avec la clé REPORT puis vérifié.</li>
- *   <li><b>Courte transaction</b> : événement d'audit. S'il échoue, aucun rapport n'est rendu (503).</li>
+ *   <li><b>Courte transaction</b> : rôle et permission revérifiés sous verrou ({@code tt.rbac_allowed}), puis
+ *       {@code INVESTIGATION_COMPLETED}. Retirés pendant le calcul : {@code ACCESS_DENIED} audité à part, 403,
+ *       aucun rapport. L'audit échoue : 503, aucun rapport.</li>
  * </ol>
  * Le fichier temporaire est toujours supprimé. Aucune valeur de l'extrait ne sort du moteur : le rapport ne
  * contient que des comptes, des statistiques et des identifiants.
@@ -193,10 +195,21 @@ public final class InvestigationService {
             byte[] bytes = JsonText.write(report).getBytes(StandardCharsets.UTF_8);
             var signer = available.reportSigner(prepared.reportKey());
             byte[] signature = signer.sign(bytes);
-            run(transactions, "audit d'une enquête", db -> {
-                audit.completed(db, who, datasetId, correlation);
-                return null;
+            // Remise : la permission est revérifiée et verrouillée dans la transaction qui écrit l'audit.
+            boolean delivered = run(transactions, "audit d'une enquête", db -> {
+                if (!store.investigationAllowed(db, who.subject(), who.organization())) {
+                    return false;
+                }
+                audit.record(db, who, InvestigationAudit.Outcome.COMPLETED, datasetId, correlation);
+                return true;
             });
+            if (!delivered) {
+                run(transactions, "audit d'un refus d'enquête", db -> {
+                    audit.record(db, who, InvestigationAudit.Outcome.DENIED, datasetId, correlation);
+                    return null;
+                });
+                throw new InvestigationException(Reason.FORBIDDEN, "permission retirée pendant l'enquête");
+            }
             LOG.log(System.Logger.Level.INFO, "Enquête {0} sur le jeu {1} : {2}", investigationId, datasetId,
                     outcome.conclusion());
             return new SignedReport(investigationId, report, bytes, signature, signer.keyId());

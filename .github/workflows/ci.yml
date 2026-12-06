@@ -68,6 +68,13 @@ jobs:
           keytool -genkeypair -keyalg Ed25519 -alias tt-registry-concurrency -storetype PKCS12 \
             -keystore "$TT_KEY_DIR/tt-registry-concurrency.p12" -storepass:env TT_REGISTRY_KEYSTORE_PASSWORD \
             -keypass:env TT_REGISTRY_KEYSTORE_PASSWORD -dname 'CN=TupleTrace CI registry' -validity 2 >/dev/null
+          # Enquête HTTPS de bout en bout : clés REGISTRY et REPORT propres au scénario (ops/investigation).
+          export TT_REPORT_KEYSTORE_PASSWORD="$TT_KEYSTORE_PASSWORD"
+          for alias in tt-registry-investigation tt-report-investigation; do
+            keytool -genkeypair -keyalg Ed25519 -alias "$alias" -storetype PKCS12 \
+              -keystore "$TT_KEY_DIR/$alias.p12" -storepass:env TT_KEYSTORE_PASSWORD \
+              -keypass:env TT_KEYSTORE_PASSWORD -dname 'CN=TupleTrace CI investigation' -validity 2 >/dev/null
+          done
           kid=$(PGHOST=127.0.0.1 PGDATABASE="$TT_DATABASE" python3 ops/keys/manage.py rotate)
           export TT_EXPECTED_KID="$kid"
           export -n TT_MIGRATION_PASSWORD
@@ -128,6 +135,8 @@ jobs:
             tn.supcom.tupletrace.db.OAuthHttpsChecks "$server/standalone/configuration/application.keystore" --distribution-concurrency
           TT_MIGRATION_PASSWORD="$TT_MIGRATION_PASSWORD" java -cp "$classpath" \
             tn.supcom.tupletrace.db.OAuthHttpsChecks "$server/standalone/configuration/application.keystore" --distribution-contract
+          TT_MIGRATION_PASSWORD="$TT_MIGRATION_PASSWORD" java -cp "$classpath" \
+            tn.supcom.tupletrace.db.OAuthHttpsChecks "$server/standalone/configuration/application.keystore" --investigation-flow
           unset TT_OWNER_PASSWORD TT_OWNER_SEED
           printf 'Dependencies: deployment.tupletrace.war\n' > "$RUNNER_TEMP/probe.mf"
           jar --create --file "$RUNNER_TEMP/probe.jar" --manifest "$RUNNER_TEMP/probe.mf" \

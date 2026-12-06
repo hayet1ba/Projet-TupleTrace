@@ -31,6 +31,12 @@ interface InvestigationStore {
 
     Optional<SigningKey> reportKey(Connection db, UUID organization) throws SQLException;
 
+    /**
+     * L'enquêteur a-t-il encore le rôle et la permission {@code investigations:run} ? Verrouille la liaison
+     * jusqu'à la fin de la transaction : une révocation concurrente attend.
+     */
+    boolean investigationAllowed(Connection db, UUID subject, UUID organization) throws SQLException;
+
     /** Toutes les clés SEAL de l'organisation (actives ou retirées), pour vérifier un sceau retrouvé. */
     List<SigningKey> sealKeys(Connection db, UUID organization) throws SQLException;
 
@@ -64,6 +70,11 @@ interface InvestigationStore {
             @Override
             public Optional<SigningKey> reportKey(Connection db, UUID organization) throws SQLException {
                 return investigations.activeReportKey(db, organization);
+            }
+
+            @Override
+            public boolean investigationAllowed(Connection db, UUID subject, UUID organization) throws SQLException {
+                return investigations.investigationAllowed(db, subject, organization);
             }
 
             @Override

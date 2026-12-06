@@ -10,6 +10,8 @@ public final class InvestigationException extends RuntimeException {
     public enum Reason {
         /** Le flux de la requête s'est interrompu. */
         UNREADABLE_BODY(400),
+        /** Rôle ENQUETEUR ou permission investigations:run retirés pendant l'enquête (revérifiés avant la remise). */
+        FORBIDDEN(403),
         /** Jeu inexistant ou d'une autre organisation : même réponse (anti-IDOR). */
         NOT_FOUND(404),
         /** Le jeu n'a jamais été protégé : aucune marque à chercher. */

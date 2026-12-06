@@ -70,12 +70,17 @@ public final class OAuthHttpsChecks {
                 new OAuthHttpsChecks(db, http).distributionConcurrency();
                 return;
             }
+            if (args.length == 2 && "--investigation-flow".equals(args[1])) {
+                new OAuthHttpsChecks(db, http).investigationFlow();
+                return;
+            }
             new OAuthHttpsChecks(db, http).verify();
             new OAuthHttpsChecks(db, http).organizationBoundary();
             new OAuthHttpsChecks(db, http).datasetBoundary();
             new OAuthHttpsChecks(db, http).distributionBoundary();
             new OAuthHttpsChecks(db, http).recoveryBoundary();
             new OAuthHttpsChecks(db, http).iamAccessBoundary();
+            new OAuthHttpsChecks(db, http).investigationBoundary();
         }
     }
 
@@ -613,6 +618,222 @@ public final class OAuthHttpsChecks {
                 "validation completed after lock release");
         assertEquals(1, auditCount(distribution, "DISTRIBUTION_VALIDATED"));
         assertEquals(0, auditCount(distribution, "DISTRIBUTION_FAILED"));
+    }
+
+    /**
+     * Frontières de la route d'enquête (V20 + ressource métier), sans clé : 401 sans jeton ; CORS ; scope refusé
+     * à un non-enquêteur ; 404 identique pour un jeu absent ou d'une autre organisation, sans audit ; 415, 400 et
+     * 403 ; permission ou rôle retirés avec le même jeton signé : 403 audité.
+     */
+    private void investigationBoundary() throws Exception {
+        String target = "/investigations/" + UUID.randomUUID();
+        var anonymous = investigationRequest(target, null, "text/csv", "id,t\n1,2.00\n");
+        assertEquals(401, anonymous.statusCode());
+        assertEquals("Bearer realm=\"TupleTrace\"", anonymous.headers().firstValue("WWW-Authenticate").orElseThrow());
+        var origin = "https://client.example.invalid";
+        assertEquals(204, distributionPreflight(origin, "POST", target, "Authorization, Content-Type").statusCode());
+        assertEquals(403, distributionPreflight(origin, "GET", target, "Authorization").statusCode());
+
+        var owner = new OAuthHttpsChecks(db, http);
+        var ownerSeed = owner.enrollOwner(UUID.randomUUID());
+        var refused = owner.send("/oauth/interaction", Map.of("csrf", owner.start("investigations:run"), "action", "login",
+                "email", owner.email, "password", owner.password, "otp", totp(ownerSeed)), null, 303);
+        assertEquals(CALLBACK + "?error=access_denied&state=" + owner.state, location(refused));
+        owner.assertAudit(refused, "OAUTH_AUTHORIZATION_DENIED", owner.user);
+
+        UUID org = UUID.randomUUID();
+        byte[] seed = enrollWithTotp(org, "ENQUETEUR");
+        String bearer = distributionBearer("investigations:run", totp(seed));
+        var absent = investigationRequest(target, bearer, "text/csv", "id,t\n1,2.00\n");
+        assertEquals(404, absent.statusCode());
+        assertEquals(0, auditCountFor(absent));
+        UUID foreignOrg = UUID.randomUUID(), foreignOwner = UUID.randomUUID(), foreignDataset = UUID.randomUUID();
+        sql("INSERT INTO tt.organization(id,name,status) VALUES (?,'Investigation foreign','ACTIVE')", foreignOrg);
+        sql("INSERT INTO tt.app_user(id,email,organization_id,status) VALUES (?,?,?,'ACTIVE')",
+                foreignOwner, foreignOwner + "@example.invalid", foreignOrg);
+        sql("INSERT INTO tt.dataset(id,organization_id,name,created_by) VALUES (?,?,'foreign',?)",
+                foreignDataset, foreignOrg, foreignOwner);
+        var foreign = investigationRequest("/investigations/" + foreignDataset, bearer, "text/csv", "id,t\n1,2.00\n");
+        assertEquals(404, foreign.statusCode(), "jeu d'une autre organisation : même réponse qu'un jeu absent");
+        assertEquals(0, auditCountFor(foreign));
+        assertEquals(415, investigationRequest(target, bearer, "application/json", "{}").statusCode());
+        assertEquals(400, investigationRequest(target + "?unexpected=1", bearer, "text/csv", "id\n").statusCode());
+        assertEquals(403, distributionRequest("GET", target, bearer, null).statusCode());
+        assertEquals(403, investigationRequest("/investigations", bearer, "text/csv", "id\n").statusCode());
+        assertEquals(403, investigationRequest("/investigations/not-a-uuid", bearer, "text/csv", "id\n").statusCode());
+        assertEquals(403, distributionRequest("GET", "/datasets", bearer, null).statusCode());
+
+        String policy = "SELECT tt.rbac_set_permission('ENQUETEUR','investigations:run',?,?)";
+        try {
+            sql(policy, false, UUID.randomUUID());
+            var denied = investigationRequest(target, bearer, "text/csv", "id\n");
+            assertEquals(403, denied.statusCode());
+            assertAudit(denied, "IAM_AUTHORIZATION_DENIED", user);
+        } finally {
+            sql(policy, true, UUID.randomUUID());
+        }
+        assertEquals(404, investigationRequest(target, bearer, "text/csv", "id,t\n1,2.00\n").statusCode());
+        sql("DELETE FROM tt.role_assignment WHERE user_id=? AND role_name='ENQUETEUR'", user);
+        try {
+            var denied = investigationRequest(target, bearer, "text/csv", "id\n");
+            assertEquals(403, denied.statusCode());
+            assertAudit(denied, "IAM_AUTHORIZATION_DENIED", user);
+        } finally {
+            sql("INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'ENQUETEUR')", org, user);
+        }
+    }
+
+    /**
+     * Scénario métier de bout en bout par HTTPS, sur le WildFly et le PostgreSQL de la CI : import, protection,
+     * destinataire, distribution, validation par un autre propriétaire, téléchargement par le destinataire, puis
+     * enquête sur la copie qui a « fui ». Le rapport désigne la copie et son destinataire, sa signature se vérifie
+     * avec le certificat REPORT (hors de TupleTrace), l'enquête est auditée, et une autre organisation reçoit 404.
+     */
+    private void investigationFlow() throws Exception {
+        UUID org = UUID.randomUUID();
+        enrollManager(org);
+        String manage = distributionBearer("recipients:manage", "");
+        String prepare = distributionBearer("distributions:prepare", "");
+        var importer = ownerMember(org);
+        String importBearer = importer.distributionBearer("datasets:import", totp(ownerSeed()));
+        var protector = ownerMember(org);
+        String protectBearer = protector.distributionBearer("datasets:protect", totp(ownerSeed()));
+        var validator = ownerMember(org);
+        String validate = validator.distributionBearer("distributions:validate", totp(ownerSeed()));
+        sql("INSERT INTO tt.signing_key_version(organization_id,purpose,version,store_alias,status) "
+                + "VALUES (?,'REGISTRY',1,'tt-registry-investigation','ACTIVE')", org);
+        sql("INSERT INTO tt.signing_key_version(organization_id,purpose,version,store_alias,status) "
+                + "VALUES (?,'REPORT',1,'tt-report-investigation','ACTIVE')", org);
+
+        var config = """
+                {"format":"COMMA_DOT","columns":[
+                  {"name":"record_id","type":"INTEGER","role":"CLE"},
+                  {"name":"sensor_id","type":"CATEGORY","role":"INTERDIT"},
+                  {"name":"temperature","type":"DECIMAL","precision":5,"scale":2,
+                   "role":"ELIGIBLE","tolerance":0.05,"step":0.01}]}
+                """;
+        var csv = new StringBuilder("record_id,sensor_id,temperature\n");
+        var random = new Random(org.getLeastSignificantBits());
+        for (int i = 0; i < 2000; i++) {
+            csv.append(i).append(",S").append(i % 7).append(',')
+                    .append(java.math.BigDecimal.valueOf(random.nextInt(-4000, 6001), 2)).append('\n');
+        }
+        String boundary = "TTInvestigation" + UUID.randomUUID().toString().replace("-", "");
+        String multipart = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"config\"\r\n\r\n"
+                + config + "\r\n--" + boundary
+                + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"synthetic.csv\""
+                + "\r\nContent-Type: text/csv\r\n\r\n" + csv + "\r\n--" + boundary + "--\r\n";
+        var imported = http.send(HttpRequest.newBuilder(URI.create(BASE + "/datasets"))
+                .timeout(Duration.ofSeconds(30)).header("Authorization", "Bearer " + importBearer)
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofString(multipart)).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(201, imported.statusCode(), "synthetic HTTPS import");
+        UUID dataset = UUID.fromString(json(imported).getString("id"));
+        assertEquals(201, distributionRequest("POST", "/datasets/" + dataset + "/protect", protectBearer, null)
+                .statusCode(), "synthetic HTTPS protection");
+
+        var recipientAccount = new OAuthHttpsChecks(db, http);
+        sql("INSERT INTO tt.app_user(id,email,organization_id,status) VALUES (?,?,?,'ACTIVE')",
+                recipientAccount.user, recipientAccount.email, org);
+        PasswordAccounts.enroll(db, recipientAccount.user, password.toCharArray());
+        sql("INSERT INTO tt.role_assignment VALUES (?,?,'DESTINATAIRE')", org, recipientAccount.user);
+        TotpFactor.enroll(db, recipientAccount.user, ownerSeed());
+        var profile = postJson("/recipients", manage, Json.createObjectBuilder()
+                .add("userId", recipientAccount.user.toString()).add("purpose", "qualification")
+                .add("validUntil", Instant.now().plus(Duration.ofDays(30)).toString()).build().toString());
+        assertEquals(201, profile.statusCode(), "recipient profile");
+        String recipientId = json(profile).getString("id");
+        var prepared = postJson("/distributions", prepare, "{\"datasetId\":\"" + dataset + "\",\"recipients\":[{"
+                + "\"recipientId\":\"" + recipientId + "\",\"quota\":2}]}");
+        assertEquals(201, prepared.statusCode(), "distribution prepared");
+        UUID distribution = UUID.fromString(json(prepared).getString("id"));
+        assertEquals(202, distributionRequest("POST", "/distributions/" + distribution + "/validate", validate, null)
+                .statusCode());
+        await(() -> "VALIDATED".equals(distributionState(distribution)), Duration.ofSeconds(90), "validation");
+
+        String downloads = recipientAccount.distributionBearer("copies:download", totp(ownerSeed()));
+        var listed = distributionRequest("GET", "/copies", downloads, null);
+        assertEquals(200, listed.statusCode());
+        String copy;
+        try (var reader = Json.createReader(new StringReader(listed.body()))) {
+            var copies = reader.readArray();
+            assertEquals(1, copies.size());
+            copy = copies.getJsonObject(0).getString("id");
+        }
+        var link = postJson("/copies/" + copy + "/links", downloads, "{\"maxUses\":1,\"ttlMinutes\":10}");
+        assertEquals(201, link.statusCode());
+        var downloaded = distributionRequest("GET", "/copies/" + copy + "/download", downloads,
+                json(link).getString("token"));
+        assertEquals(200, downloaded.statusCode());
+        var lines = new ArrayList<>(downloaded.body().lines().toList());
+        var leak = new StringBuilder(lines.removeFirst()).append('\n');
+        Collections.reverse(lines);
+        lines.forEach(line -> leak.append(line).append('\n'));
+
+        var investigator = new OAuthHttpsChecks(db, http);
+        sql("INSERT INTO tt.app_user(id,email,organization_id,status) VALUES (?,?,?,'ACTIVE')",
+                investigator.user, investigator.email, org);
+        PasswordAccounts.enroll(db, investigator.user, password.toCharArray());
+        sql("INSERT INTO tt.role_assignment VALUES (?,?,'ENQUETEUR')", org, investigator.user);
+        TotpFactor.enroll(db, investigator.user, ownerSeed());
+        String investigate = investigator.distributionBearer("investigations:run", totp(ownerSeed()));
+        var result = investigationRequest("/investigations/" + dataset, investigate, "text/csv", leak.toString());
+        assertEquals(200, result.statusCode(), "investigation");
+        var body = json(result);
+        var report = body.getJsonObject("report");
+        assertEquals("COPY_IDENTIFIED", report.getString("conclusion"));
+        var identified = report.getJsonObject("identification").getJsonObject("copy");
+        assertEquals(copy, identified.getString("copyId"));
+        assertEquals(recipientId, identified.getString("recipientId"));
+        assertEquals(distribution.toString(), identified.getString("distributionId"));
+        assertTrue(identified.getJsonObject("registry").getBoolean("signatureVerified"));
+        assertAudit(result, "INVESTIGATION_COMPLETED", investigator.user);
+
+        // Vérification indépendante du rapport, avec le seul certificat REPORT (ops/investigation/README.md).
+        var keyStore = KeyStore.getInstance("PKCS12");
+        try (var in = java.nio.file.Files.newInputStream(Path.of(System.getenv("TT_KEY_DIR"), "tt-report-investigation.p12"))) {
+            keyStore.load(in, System.getenv("TT_REPORT_KEYSTORE_PASSWORD").toCharArray());
+        }
+        var verifier = java.security.Signature.getInstance("Ed25519");
+        verifier.initVerify(keyStore.getCertificate("tt-report-investigation").getPublicKey());
+        verifier.update("TupleTrace investigation report v1".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        verifier.update((byte) 0);
+        verifier.update(Base64.getDecoder().decode(body.getString("signedReport")));
+        assertTrue(verifier.verify(Base64.getDecoder().decode(body.getJsonObject("signature").getString("value"))),
+                "rapport signé par la clé REPORT");
+
+        var outsider = new OAuthHttpsChecks(db, http);
+        byte[] outsiderSeed = outsider.enrollWithTotp(UUID.randomUUID(), "ENQUETEUR");
+        String outsiderBearer = outsider.distributionBearer("investigations:run", totp(outsiderSeed));
+        var hidden = outsider.investigationRequest("/investigations/" + dataset, outsiderBearer, "text/csv",
+                leak.toString());
+        assertEquals(404, hidden.statusCode(), "jeu d'une autre organisation");
+        assertEquals(0, auditCountFor(hidden));
+    }
+
+    private HttpResponse<String> investigationRequest(String path, String bearer, String contentType, String body)
+            throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(BASE + path)).timeout(Duration.ofSeconds(60))
+                .header("Content-Type", contentType).POST(HttpRequest.BodyPublishers.ofString(body));
+        if (bearer != null) request.header("Authorization", "Bearer " + bearer);
+        var result = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals("no-store", result.headers().firstValue("Cache-Control").orElse(""), path);
+        return result;
+    }
+
+    private HttpResponse<String> postJson(String path, String bearer, String body) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(BASE + path)).timeout(Duration.ofSeconds(15))
+                .header("Authorization", "Bearer " + bearer).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        return http.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** Événements d'audit portant la corrélation de cette réponse. */
+    private int auditCountFor(HttpResponse<String> response) throws SQLException {
+        try (var query = db.prepareStatement("SELECT count(*) FROM tt.audit_event WHERE correlation_id=?")) {
+            query.setObject(1, UUID.fromString(response.headers().firstValue("X-Correlation-ID").orElseThrow()));
+            try (var rows = query.executeQuery()) { assertTrue(rows.next()); return rows.getInt(1); }
+        }
     }
 
     private OAuthHttpsChecks ownerMember(UUID org) throws Exception {
