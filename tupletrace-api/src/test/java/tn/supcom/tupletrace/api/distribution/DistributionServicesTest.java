@@ -295,6 +295,26 @@ class DistributionServicesTest {
         assertFalse(store.operations.stream().anyMatch(o -> o.contains("audit")));
     }
 
+    /**
+     * Une validation est en cours : l'autre organisation reçoit 404 (comme pour une distribution absente),
+     * jamais 409, sinon elle apprendrait que la distribution existe ; la sienne reçoit 409. Rien n'est écrit.
+     */
+    @Test
+    void aRunningValidationIsRevealedOnlyToTheOwnOrganization() {
+        UUID id = prepare(org, protectedDataset(org, true)).distribution().id();
+        store.operations.clear();
+        assertEquals(Reason.NOT_FOUND, refusal(() -> distributions.cancel(transactions,
+                who(otherOrg, "distributions:prepare"), correlation, id, running -> true)));
+        assertEquals(Reason.NOT_FOUND, refusal(() -> distributions.cancel(transactions,
+                who(org, "distributions:prepare"), correlation, UUID.randomUUID(), running -> true)));
+        assertEquals(Reason.CONFLICT, refusal(() -> distributions.cancel(transactions,
+                who(org, "distributions:prepare"), correlation, id, running -> running.equals(id))));
+        assertFalse(store.operations.stream().anyMatch(o -> o.contains("cancel") || o.contains("audit")),
+                "ni annulation ni audit : " + store.operations);
+        assertEquals(DistributionState.PENDING, distributions.get(transactions, who(org, "distributions:prepare"), id)
+                .distribution().state());
+    }
+
     @Test
     void cancellationOnlyFromPendingAndOnlyInTheOrganization() {
         var detail = prepare(org, protectedDataset(org, true));
