@@ -95,6 +95,7 @@ class InvestigationServiceTest {
 
     private final Store store = new Store();
     private final AtomicInteger audits = new AtomicInteger();
+    private final AtomicInteger denials = new AtomicInteger();
     private boolean auditFails;
 
     @BeforeEach
@@ -281,6 +282,19 @@ class InvestigationServiceTest {
         assertNoFileLeft();
     }
 
+    /**
+     * La permission est retirée pendant le calcul : la remise la revérifie, aucun rapport ne sort (403),
+     * le refus est audité (ACCESS_DENIED) et pas l'enquête terminée, et l'extrait temporaire est supprimé.
+     */
+    @Test
+    void aPermissionRevokedDuringTheComputationBlocksTheReport() {
+        store.permissionRevoked = true;
+        assertRefused(Reason.FORBIDDEN, () -> investigate(copies.get(1)));
+        assertEquals(0, audits.get(), "pas d'INVESTIGATION_COMPLETED");
+        assertEquals(1, denials.get(), "ACCESS_DENIED audité");
+        assertNoFileLeft();
+    }
+
     @Test
     void oneInvestigationAtATimePerInvestigator() {
         var limiter = new InvestigationLimiter(2);
@@ -348,12 +362,12 @@ class InvestigationServiceTest {
     }
 
     private InvestigationAudit audit() {
-        return (db, who, target, correlation) -> {
+        return (db, who, outcome, target, correlation) -> {
             if (auditFails) {
                 throw new SQLException("audit indisponible", "08006");
             }
             assertEquals(dataset, target);
-            audits.incrementAndGet();
+            (outcome == InvestigationAudit.Outcome.COMPLETED ? audits : denials).incrementAndGet();
         };
     }
 
@@ -507,6 +521,16 @@ class InvestigationServiceTest {
         @Override
         public List<SigningKey> sealKeys(Connection db, UUID organization) {
             return List.of();
+        }
+
+        /** Permission retirée pendant le calcul : faux au moment de la remise. */
+        boolean permissionRevoked;
+
+        @Override
+        public boolean investigationAllowed(Connection db, UUID subject, UUID organization) {
+            assertEquals(investigator, subject);
+            assertEquals(org, organization);
+            return !permissionRevoked;
         }
     }
 
