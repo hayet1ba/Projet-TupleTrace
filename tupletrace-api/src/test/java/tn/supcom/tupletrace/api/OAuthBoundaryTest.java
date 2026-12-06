@@ -185,6 +185,32 @@ class OAuthBoundaryTest {
         }
     }
 
+    @Test void investigationRequiresExactScopeRoleAndCurrentPermissionWithoutAdditionalMfa() {
+        var user = UUID.randomUUID();
+        var org = UUID.randomUUID();
+        var now = java.time.Instant.now();
+        var path = "/api/investigations/" + UUID.randomUUID();
+        var scope = OAuthScopes.INVESTIGATIONS_RUN;
+        var token = new tn.supcom.tupletrace.security.AccessTokens.Identity(user, UUID.randomUUID(),
+                now.plusSeconds(60), org, null, scope);
+        var granted = new AccountDirectory.Membership(user, org, "fixture", false, null, false,
+                Set.of("ENQUETEUR", "perm:" + scope));
+        assertTrue(AuthorizationService.allows(token, granted, "POST", path, now));
+        assertTrue(OAuthCors.allowsMethod(path, "POST"));
+        assertFalse(OAuthCors.allowsMethod(path, "GET"));
+        assertFalse(OAuthCors.allowsMethod(path + "/extra", "POST"));
+        assertFalse(AccountAuthentication.scopeAllows(null, "POST", path));
+        assertFalse(AccountAuthentication.scopeAllows("profile", "POST", path));
+        assertFalse(AccountAuthentication.scopeAllows(scope, "POST", path + "/extra"));
+        for (var groups : List.of(Set.of("ENQUETEUR"), Set.of("AUDITEUR", "perm:" + scope))) {
+            var refused = new AccountDirectory.Membership(user, org, "fixture", false, null, false, groups);
+            assertFalse(AuthorizationService.allows(token, refused, "POST", path, now));
+        }
+        var foreign = new AccountDirectory.Membership(user, UUID.randomUUID(), "fixture", false, null, false,
+                granted.groups());
+        assertFalse(AuthorizationService.allows(token, foreign, "POST", path, now));
+    }
+
     @Test void cancellationNeedsItsRoleAndPermissionButNoAdditionalFactor() {
         var user = java.util.UUID.randomUUID();
         var org = java.util.UUID.randomUUID();

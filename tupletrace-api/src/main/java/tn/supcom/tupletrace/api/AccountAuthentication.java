@@ -116,13 +116,28 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
         // The container matches its canonical path, while OAuth requires the exact requested path.
         try {
             var pathInfo = request.getPathInfo();
-            return !DistributionAccess.namespace(request.getServletPath() + (pathInfo == null ? "" : pathInfo));
+            String path = request.getServletPath() + (pathInfo == null ? "" : pathInfo);
+            return !DistributionAccess.namespace(path) && !investigationNamespace(path);
         } catch (IllegalArgumentException suspiciousPath) {
             return false;
         }
     }
 
+    private static final String INVESTIGATIONS = "/api/investigations";
+    private static final java.util.regex.Pattern INVESTIGATION_ITEM = java.util.regex.Pattern.compile(
+            INVESTIGATIONS + "/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
+
+    private static boolean investigationNamespace(String path) {
+        return INVESTIGATIONS.equals(path) || path.startsWith(INVESTIGATIONS + "/");
+    }
+
+    static boolean isInvestigationRun(String method, String path) {
+        return "POST".equals(method) && INVESTIGATION_ITEM.matcher(path).matches();
+    }
+
     static boolean scopeAllows(String scope, String method, String path) {
+        if (investigationNamespace(path))
+            return isInvestigationRun(method, path) && OAuthScopes.INVESTIGATIONS_RUN.equals(scope);
         if (OrganizationScopeFilter.isOrganizationRead(method, path)) return OAuthScopes.ORGANIZATIONS_READ.equals(scope);
         if (path.startsWith("/api/iam/admin/")) return method.equals("POST") && "iam:admin".equals(scope)
                 && java.util.Set.of("invite","grant","remove","suspend","revoke").contains(path.substring("/api/iam/admin/".length()));
