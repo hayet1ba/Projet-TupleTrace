@@ -207,12 +207,26 @@ jobs:
       - name: OWASP Dependency-Check
         env:
           NVD_API_KEY: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.NVD_API_KEY || '' }}
+
         run: |
+          set -euo pipefail
+
+          dc_data_dir="$RUNNER_TEMP/dependency-check-data"
+          install -d -m 700 "$dc_data_dir"
+
           sh ./mvnw -B -ntp -DskipTests install
+
           if [[ -n "${NVD_API_KEY:-}" ]]; then
-            sh ./mvnw -B -ntp org.owasp:dependency-check-maven:12.2.2:aggregate -DfailBuildOnCVSS=7 -DnvdApiKey="$NVD_API_KEY"
+            sh ./mvnw -B -ntp \
+              org.owasp:dependency-check-maven:12.2.2:aggregate \
+              -DdataDirectory="$dc_data_dir" \
+              -DfailBuildOnCVSS=7 \
+              -DnvdApiKey="$NVD_API_KEY"
           else
-            sh ./mvnw -B -ntp org.owasp:dependency-check-maven:12.2.2:aggregate -DfailBuildOnCVSS=7
+            sh ./mvnw -B -ntp \
+              org.owasp:dependency-check-maven:12.2.2:aggregate \
+              -DdataDirectory="$dc_data_dir" \
+              -DfailBuildOnCVSS=7
           fi
       - name: Publier le rapport Dependency-Check
         if: always()
