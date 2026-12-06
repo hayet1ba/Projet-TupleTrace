@@ -15,7 +15,8 @@ import tn.supcom.tupletrace.security.AccessTokens;
 
 import java.io.IOException;
 import java.security.GeneralSecurityException;
-import java.sql.SQLException;
+import jakarta.data.exceptions.DataException;
+import jakarta.persistence.PersistenceException;
 
 @Stateless
 @DenyAll
@@ -24,14 +25,17 @@ public class JwksResource {
     @Inject
     AccessTokens tokens;
 
+    @Inject
+    PublicKeyCatalog catalog;
+
     @GET
     @PermitAll
     @Produces(MediaType.APPLICATION_JSON)
-    @TransactionAttribute(TransactionAttributeType.NOT_SUPPORTED)
+    @TransactionAttribute(TransactionAttributeType.REQUIRED)
     public Response publicKeys() {
         try {
-            return Response.ok(tokens.jwks()).header("Cache-Control", "no-store").build();
-        } catch (IOException | SQLException | GeneralSecurityException unavailable) {
+            return Response.ok(tokens.jwks(catalog.publishedIds())).header("Cache-Control", "no-store").build();
+        } catch (IOException | DataException | PersistenceException | GeneralSecurityException unavailable) {
             return Response.status(503).header("Cache-Control", "no-store").build();
         }
     }

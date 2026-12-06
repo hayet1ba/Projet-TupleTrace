@@ -59,7 +59,12 @@ public final class OAuthHttpsChecks {
                 System.getenv("TT_MIGRATION_PASSWORD")); var q = db.createStatement();
              var rows = q.executeQuery("SELECT current_database(),current_user")) {
             assertTrue(rows.next() && "tupletrace_test".equals(rows.getString(1)) && "tt_migrator".equals(rows.getString(2)));
+            if (args.length == 2 && "--distribution-contract".equals(args[1])) {
+                new OAuthHttpsChecks(db, http).contractRoutes();
+                return;
+            }
             new OAuthHttpsChecks(db, http).verify();
+            new OAuthHttpsChecks(db, http).organizationBoundary();
             new OAuthHttpsChecks(db, http).datasetBoundary();
             new OAuthHttpsChecks(db, http).distributionBoundary();
             new OAuthHttpsChecks(db, http).recoveryBoundary();
@@ -99,8 +104,9 @@ public final class OAuthHttpsChecks {
     }
 
     private String start(String scope) throws Exception {
-        var params = Map.of("client_id","tupletrace-pwa","redirect_uri",CALLBACK,"state",state,"scope",scope,
-                "response_type","code","code_challenge_method","S256","code_challenge",Pkce.challenge(verifier));
+        var params = new HashMap<>(Map.of("client_id","tupletrace-pwa","redirect_uri",CALLBACK,"state",state,
+                "response_type","code","code_challenge_method","S256","code_challenge",Pkce.challenge(verifier)));
+        if (scope != null) params.put("scope", scope);
         var response = send("/oauth/authorize?" + form(params), null, null, 303);
         assertEquals("/api/oauth/interaction", location(response));
         var matches = response.headers().allValues("Set-Cookie").stream()
@@ -147,10 +153,14 @@ public final class OAuthHttpsChecks {
     }
 
     private byte[] enrollOwner(UUID org) throws Exception {
+        return enrollWithTotp(org, "PROPRIETAIRE");
+    }
+
+    private byte[] enrollWithTotp(UUID org, String role) throws Exception {
         sql("INSERT INTO tt.organization(id,name,status) VALUES (?,'OAuth HTTPS','ACTIVE')",org);
         sql("INSERT INTO tt.app_user(id,email,organization_id,status) VALUES (?,?,?,'ACTIVE')",user,email,org);
         PasswordAccounts.enroll(db,user,password.toCharArray());
-        sql("INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'PROPRIETAIRE')",org,user);
+        sql("INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,?)",org,user,role);
         var seed = Base64.getDecoder().decode(System.getenv("TT_OWNER_SEED"));
         TotpFactor.enroll(db,user,seed);
         return seed;
@@ -160,6 +170,79 @@ public final class OAuthHttpsChecks {
         try (var q=db.prepareStatement("SELECT last_step FROM tt.totp_factor WHERE user_id=?")) {
             q.setObject(1,user);
             try (var r=q.executeQuery()) { assertTrue(r.next()); return r.getString(1); }
+        }
+    }
+
+    private void organizationBoundary() throws Exception {
+        UUID org = UUID.randomUUID(), foreign = UUID.randomUUID();
+        byte[] seed = enrollWithTotp(org, "AUDITEUR");
+        sql("INSERT INTO tt.organization(id,name,status) VALUES (?,'Foreign fixture','ACTIVE')", foreign);
+        String path = "/organizations/" + org;
+        var preflight = HttpRequest.newBuilder(URI.create(BASE + path)).timeout(Duration.ofSeconds(10))
+                .header("Origin", "https://client.example.invalid").header("Access-Control-Request-Method", "GET")
+                .header("Access-Control-Request-Headers", "Authorization")
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build();
+        var cors = http.send(preflight, HttpResponse.BodyHandlers.discarding());
+        assertEquals(204, cors.statusCode());
+        assertEquals("https://client.example.invalid", cors.headers().firstValue("Access-Control-Allow-Origin").orElse(""));
+
+        var exchange = authorizationCode("organizations:read", TotpFactor.code(seed, Instant.now().getEpochSecond()/30));
+        var wrong = new HashMap<>(exchange);
+        wrong.put("code_verifier", OAuthSecret.generate().value());
+        assertEquals("invalid_grant", json(send("/oauth/token", wrong, null, 400)).getString("error"));
+        var token = json(send("/oauth/token", exchange, null, 200));
+        assertEquals("organizations:read", token.getString("scope"));
+        String bearer = token.getString("access_token");
+        assertEquals(org.toString(), json(send(path, null, bearer, 200)).getString("id"));
+        for (UUID target : List.of(foreign, UUID.randomUUID())) {
+            var denied = send("/organizations/" + target, null, bearer, 404);
+            AccountApiChecks.problem(denied.body(), 404, denied.headers());
+            assertAudit(denied, "IAM_ORGANIZATION_NOT_FOUND", user);
+        }
+
+        sql("DELETE FROM tt.role_assignment WHERE user_id=? AND role_name='AUDITEUR'", user);
+        try {
+            assertAudit(send(path, null, bearer, 403), "IAM_AUTHORIZATION_DENIED", user);
+        } finally {
+            sql("INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'AUDITEUR')", org, user);
+        }
+        String policy = "SELECT tt.rbac_set_permission('AUDITEUR','organizations:read',?,?)";
+        try {
+            sql(policy, false, UUID.randomUUID());
+            assertAudit(send(path, null, bearer, 403), "IAM_AUTHORIZATION_DENIED", user);
+        } finally {
+            sql(policy, true, UUID.randomUUID());
+        }
+        assertEquals(org.toString(), json(send(path, null, bearer, 200)).getString("id"));
+        assertEquals("invalid_grant", json(send("/oauth/token", exchange, null, 400)).getString("error"));
+        send(path, null, bearer, 401);
+
+        var unscoped = new OAuthHttpsChecks(db, http);
+        UUID unscopedOrg = UUID.randomUUID();
+        var unscopedSeed = unscoped.enrollWithTotp(unscopedOrg, "AUDITEUR");
+        var unscopedToken = unscoped.tokenFor(null, totp(unscopedSeed));
+        assertFalse(unscopedToken.containsKey("scope"));
+        unscoped.send("/organizations/" + unscopedOrg, null,
+                unscopedToken.getString("access_token"), 403);
+
+        var pending = new OAuthHttpsChecks(db, http);
+        byte[] pendingSeed = pending.enrollWithTotp(UUID.randomUUID(), "AUDITEUR");
+        String login = pending.start("organizations:read");
+        pending.send("/oauth/interaction", Map.of("csrf", login, "action", "login", "email", pending.email,
+                "password", pending.password, "otp", TotpFactor.code(pendingSeed, Instant.now().getEpochSecond()/30)),
+                null, 303);
+        String consent = csrf(pending.send("/oauth/interaction", null, null, 200));
+        var exchanging = new OAuthHttpsChecks(db, http);
+        byte[] exchangeSeed = exchanging.enrollWithTotp(UUID.randomUUID(), "AUDITEUR");
+        var pendingExchange = exchanging.authorizationCode("organizations:read",
+                TotpFactor.code(exchangeSeed, Instant.now().getEpochSecond()/30));
+        try {
+            sql(policy, false, UUID.randomUUID());
+            var denial = pending.send("/oauth/interaction", Map.of("csrf", consent, "action", "allow"), null, 303);
+            assertEquals(CALLBACK + "?error=access_denied&state=" + pending.state, location(denial));
+            assertEquals("invalid_grant", json(exchanging.send("/oauth/token", pendingExchange, null, 400)).getString("error"));
+        } finally {
+            sql(policy, true, UUID.randomUUID());
         }
     }
 
@@ -204,6 +287,21 @@ public final class OAuthHttpsChecks {
         String readBearer=read.tokenFor("datasets:read",TotpFactor.code(readSeed,Instant.now().getEpochSecond()/30))
                 .getString("access_token");
         assertDatasetStatus("GET","/datasets",readBearer,200); // GET list is implemented: an owner without datasets gets an empty list.
+        // Keep exactly the same signed token while changing only PostgreSQL policy.
+        String policy = "SELECT tt.rbac_set_permission('PROPRIETAIRE','datasets:read',?,?)";
+        try {
+            sql(policy, false, UUID.randomUUID());
+            assertDatasetStatus("GET", "/datasets", readBearer, 403);
+        } finally {
+            sql(policy, true, UUID.randomUUID());
+        }
+        assertDatasetStatus("GET", "/datasets", readBearer, 200);
+        try {
+            sql("REVOKE EXECUTE ON FUNCTION tt.rbac_permissions(uuid,uuid) FROM tt_app");
+            assertDatasetStatus("GET", "/datasets", readBearer, 503);
+        } finally {
+            sql("GRANT EXECUTE ON FUNCTION tt.rbac_permissions(uuid,uuid) TO tt_app");
+        }
         assertDatasetStatus("GET","/datasets/"+UUID.randomUUID(),readBearer,404);
         assertDatasetStatus("GET","/datasets/not-a-uuid",readBearer,403);
         assertDatasetStatus("POST","/datasets",readBearer,403);
@@ -263,8 +361,10 @@ public final class OAuthHttpsChecks {
     private void distributionBoundary() throws Exception {
         String distribution = "/distributions/" + UUID.randomUUID();
         String copy = "/copies/" + UUID.randomUUID();
+        String profile = "/recipients/" + UUID.randomUUID();
         String marker = "synthetic-private-download-header";
-        for (var route : List.of("GET /recipients", "POST /recipients", "GET /distributions",
+        for (var route : List.of("GET /recipients", "POST /recipients", "GET " + profile, "POST " + profile + "/revoke",
+                "POST " + distribution + "/cancel", "GET /distributions",
                 "POST /distributions", "GET " + distribution, "POST " + distribution + "/validate",
                 "POST " + distribution + "/revoke", "GET /copies", "POST " + copy + "/links",
                 "GET " + copy + "/download")) {
@@ -281,7 +381,9 @@ public final class OAuthHttpsChecks {
         assertEquals(origin, cors.headers().firstValue("Access-Control-Allow-Origin").orElseThrow());
         assertTrue(cors.headers().firstValue("Access-Control-Allow-Headers").orElse("").contains("X-Download-Token"));
         assertEquals(403, distributionPreflight(origin, "POST", copy + "/links", "X-Download-Token").statusCode());
-        assertEquals(403, distributionPreflight(origin, "POST", distribution + "/cancel", "Authorization").statusCode());
+        assertEquals(204, distributionPreflight(origin, "POST", distribution + "/cancel", "Authorization").statusCode());
+        assertEquals(204, distributionPreflight(origin, "POST", profile + "/revoke", "Authorization").statusCode());
+        assertEquals(403, distributionPreflight(origin, "GET", profile + "/revoke", "Authorization").statusCode());
         var untrusted = distributionPreflight("https://untrusted.invalid", "GET", copy + "/download", "X-Download-Token");
         assertEquals(403, untrusted.statusCode());
         assertTrue(untrusted.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
@@ -301,7 +403,11 @@ public final class OAuthHttpsChecks {
         assertEquals(404, distributionRequest("GET", distribution, preparation, null).statusCode());
         assertEquals(403, distributionRequest("POST", distribution + "/validate", preparation, null).statusCode());
         assertEquals(403, distributionRequest("POST", distribution + "/revoke", preparation, null).statusCode());
-        assertEquals(403, distributionRequest("POST", distribution + "/cancel", preparation, null).statusCode());
+        assertEquals(404, distributionRequest("POST", distribution + "/cancel", preparation, null).statusCode());
+        assertEquals(404, distributionRequest("GET", profile, recipients, null).statusCode());
+        assertEquals(404, distributionRequest("POST", profile + "/revoke", recipients, null).statusCode());
+        assertEquals(403, distributionRequest("POST", profile + "/revoke", preparation, null).statusCode());
+        assertEquals(403, distributionRequest("POST", distribution + "/cancel", recipients, null).statusCode());
         var pendingExchange = manager.authorizationCode("distributions:prepare", "");
         manager.sql("DELETE FROM tt.role_assignment WHERE user_id=? AND role_name='GESTIONNAIRE'", manager.user);
         assertEquals("invalid_grant", json(manager.send("/oauth/token", pendingExchange, null, 400)).getString("error"));
@@ -315,12 +421,27 @@ public final class OAuthHttpsChecks {
         assertEquals(404, distributionRequest("POST", distribution + "/validate", validation, null).statusCode());
         assertEquals(404, distributionRequest("POST", distribution + "/revoke", validation, null).statusCode());
         assertEquals(403, distributionRequest("POST", "/distributions", validation, null).statusCode());
+        assertEquals(404, distributionRequest("POST", distribution + "/cancel", validation, null).statusCode());
         var otherOwner = new OAuthHttpsChecks(db, http);
         var otherSeed = otherOwner.enrollOwner(UUID.randomUUID());
         var refused = otherOwner.send("/oauth/interaction", Map.of("csrf", otherOwner.start("recipients:manage"),
                 "action", "login", "email", otherOwner.email, "password", otherOwner.password, "otp", totp(otherSeed)), null, 303);
         assertEquals(CALLBACK + "?error=access_denied&state=" + otherOwner.state, location(refused));
         otherOwner.assertAudit(refused, "OAUTH_AUTHORIZATION_DENIED", otherOwner.user);
+
+        var delegated = new OAuthHttpsChecks(db, http);
+        var delegatedSeed = delegated.enrollWithTotp(UUID.randomUUID(), "ENQUETEUR");
+        String policy = "SELECT tt.rbac_set_permission('ENQUETEUR','recipients:manage',?,?)";
+        try {
+            sql(policy, true, UUID.randomUUID());
+            var denied = delegated.send("/oauth/interaction", Map.of("csrf", delegated.start("recipients:manage"),
+                    "action", "login", "email", delegated.email, "password", delegated.password,
+                    "otp", totp(delegatedSeed)), null, 303);
+            assertEquals(CALLBACK + "?error=access_denied&state=" + delegated.state, location(denied));
+            delegated.assertAudit(denied, "OAUTH_AUTHORIZATION_DENIED", delegated.user);
+        } finally {
+            sql(policy, false, UUID.randomUUID());
+        }
 
         var recipient = new OAuthHttpsChecks(db, http);
         var recipientSeed = recipient.enrollOrdinaryMember();
@@ -334,6 +455,61 @@ public final class OAuthHttpsChecks {
         assertEquals(403, distributionRequest("GET", "/copies/mine", downloads, null).statusCode());
         assertEquals(403, distributionRequest("GET", copy + "/links", downloads, null).statusCode());
     }
+
+    private void contractRoutes() throws Exception {
+        UUID org = UUID.randomUUID(), dest = UUID.randomUUID(), item = UUID.randomUUID();
+        enrollManager(org);
+        String manage = distributionBearer("recipients:manage", "");
+        String prepare = distributionBearer("distributions:prepare", "");
+        sql("INSERT INTO tt.app_user(id,organization_id,email,status) VALUES (?,?,?,'ACTIVE')", dest,org,dest+"@example.invalid");
+        sql("INSERT INTO tt.role_assignment VALUES (?,?,'DESTINATAIRE')",org,dest);
+        sql("INSERT INTO tt.recipient(id,organization_id,user_id,purpose,valid_until,created_by) VALUES (?,?,?,'qualification',now()+interval '1 day',?)",item,org,dest,user);
+        String path="/recipients/"+item;
+        var read=distributionRequest("GET",path,manage,null);
+        assertEquals(200,read.statusCode());
+        try(var q=db.prepareStatement("SELECT count(*) FROM tt.audit_event WHERE correlation_id=?")) {
+            q.setObject(1,UUID.fromString(read.headers().firstValue("X-Correlation-ID").orElseThrow()));
+            try(var rows=q.executeQuery()){assertTrue(rows.next());assertEquals(0,rows.getInt(1));}
+        }
+        var foreign=new OAuthHttpsChecks(db,http);
+        foreign.enrollManager(UUID.randomUUID());
+        String foreignManage=foreign.distributionBearer("recipients:manage","");
+        assertEquals(404,distributionRequest("GET",path,foreignManage,null).statusCode());
+        assertEquals(404,distributionRequest("POST",path+"/revoke",foreignManage,null).statusCode());
+        assertEquals(400,distributionRequest("GET",path+"?unexpected=1",manage,null).statusCode());
+        var revoked=distributionRequest("POST",path+"/revoke",manage,null);
+        assertEquals(200,revoked.statusCode());
+        assertAudit(revoked,"RECIPIENT_REVOKED",user);
+        assertEquals(409,distributionRequest("POST",path+"/revoke",manage,null).statusCode());
+
+        var owner=new OAuthHttpsChecks(db,http);
+        sql("INSERT INTO tt.app_user(id,organization_id,email,status) VALUES (?,?,?,'ACTIVE')",owner.user,org,owner.email);
+        PasswordAccounts.enroll(db,owner.user,password.toCharArray());
+        sql("INSERT INTO tt.role_assignment VALUES (?,?,'PROPRIETAIRE')",org,owner.user);
+        byte[] seed=Base64.getDecoder().decode(System.getenv("TT_OWNER_SEED"));
+        TotpFactor.enroll(db,owner.user,seed);
+        String validate=owner.distributionBearer("distributions:validate",totp(seed));
+        UUID dataset=UUID.randomUUID(), original=UUID.randomUUID(), version=UUID.randomUUID();
+        sql("INSERT INTO tt.dataset(id,organization_id,name,created_by) VALUES (?,?,'fixture',?)",dataset,org,owner.user);
+        sql("INSERT INTO tt.dataset_schema(organization_id,dataset_id,schema_version) VALUES (?,?,1)",org,dataset);
+        String addVersion="INSERT INTO tt.dataset_version(id,organization_id,dataset_id,version_no,schema_version,kind,parent_version_id,row_count,content_sha256,storage_ref,key_version,format_version,created_by) VALUES (?,?,?,?,1,?,?,1,decode(repeat('00',32),'hex'),?,1,1,?)";
+        sql(addVersion,original,org,dataset,1,"ORIGINAL",null,UUID.randomUUID()+".ttseg",owner.user);
+        sql(addVersion,version,org,dataset,2,"PROTECTED",original,UUID.randomUUID()+".ttseg",owner.user);
+        String foreignPrepare=foreign.distributionBearer("distributions:prepare","");
+        for (String bearer : List.of(prepare,validate)) {
+            UUID id=UUID.randomUUID();
+            sql("INSERT INTO tt.distribution(id,organization_id,dataset_id,version_id,prepared_by) VALUES (?,?,?,?,?)",id,org,dataset,version,user);
+            String action="/distributions/"+id+"/cancel";
+            assertEquals(404,distributionRequest("POST",action,foreignPrepare,null).statusCode());
+            var result=distributionRequest("POST",action,bearer,null);
+            assertEquals(200,result.statusCode());
+            assertEquals("FAILED",json(result).getString("state"));
+            assertEquals("CANCELLED",json(result).getString("failureCode"));
+            assertAudit(result,"DISTRIBUTION_FAILED",bearer.equals(prepare)?user:owner.user);
+            assertEquals(409,distributionRequest("POST",action,bearer,null).statusCode());
+        }
+    }
+
 
     private void enrollManager(UUID org) throws Exception {
         sql("INSERT INTO tt.organization(id,name,status) VALUES (?,'Distribution authorization HTTPS','ACTIVE')",org);

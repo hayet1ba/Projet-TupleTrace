@@ -37,7 +37,8 @@ public class SessionResource {
     public Response me(@Context HttpServletRequest request) {
         var member = (AccountDirectory.Membership) request.getAttribute(AccountDirectory.Membership.class.getName());
         if (member == null) return status(401);
-        var roles = member.groups().stream().filter(group -> !group.equals("AUTHENTICATED_ACCOUNT")).sorted().toList();
+        var roles = member.groups().stream().filter(group -> !group.equals("AUTHENTICATED_ACCOUNT")
+                && !group.startsWith(AuthorizationService.PREFIX)).sorted().toList();
         return Response.ok(Map.of("id", member.user(), "org", member.organization(), "roles", roles))
                 .header("Cache-Control", "no-store").build();
     }

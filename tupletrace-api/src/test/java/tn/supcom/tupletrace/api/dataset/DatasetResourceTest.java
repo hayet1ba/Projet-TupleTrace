@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class DatasetResourceTest {
 
     @Test
-    void onlyAnOwnerCanCallTheFourRoutes() throws Exception {
+    void eachRouteRequiresItsSpecificPermission() throws Exception {
         var type = DatasetResource.class;
         assertEquals("/datasets", type.getAnnotation(Path.class).value());
         assertNotNull(type.getAnnotation(DenyAll.class), "refus par défaut");
@@ -41,7 +41,8 @@ class DatasetResourceTest {
                 .toList();
         assertEquals(4, routes.size(), "import, liste, détail, protection ; aucun téléchargement");
         for (var route : routes) {
-            assertArrayEquals(new String[] {"PROPRIETAIRE"}, route.getAnnotation(RolesAllowed.class).value(), route.getName());
+            assertArrayEquals(new String[] {java.util.Map.of("list","perm:datasets:read","item","perm:datasets:read",
+                    "protect","perm:datasets:protect","importDataset","perm:datasets:import").get(route.getName())}, route.getAnnotation(RolesAllowed.class).value(), route.getName());
             assertFalse(route.isAnnotationPresent(PermitAll.class), route.getName());
         }
         var request = jakarta.servlet.http.HttpServletRequest.class;

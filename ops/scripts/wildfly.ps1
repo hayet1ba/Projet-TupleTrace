@@ -55,7 +55,7 @@ function Publish-War([string]$War, [string]$Name) {
 }
 
 function Test-Resource([string]$Address) {
-  return ((Invoke-CliCommand "$Address:read-resource" -Quiet) -eq 0)
+  return ((Invoke-CliCommand "${Address}:read-resource" -Quiet) -eq 0)
 }
 
 switch ($Action) {
@@ -68,7 +68,9 @@ switch ($Action) {
       Start-Sleep -Seconds 10
     }
     Invoke-Cli @("--file=$cliDir\course\add-api.cli", "--properties=$props")
+    Invoke-Cli @("--file=$cliDir\access-log-privacy.cli", "--properties=$props")
     Invoke-Cli @("--file=$cliDir\frontend-security-headers.cli", "--properties=$props")
+    Invoke-Cli @("--file=$cliDir\tls-local.cli")
     Invoke-Cli @("--file=$cliDir\http-limits.cli", "--properties=$props")   # se termine par reload
     Write-Host 'Configuration terminée. Vérifier avec -Action Status.'
   }
