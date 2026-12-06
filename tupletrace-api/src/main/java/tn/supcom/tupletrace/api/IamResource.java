@@ -94,7 +94,7 @@ public class IamResource {
         } finally { Arrays.fill(password,'\0'); }
     }
 
-    @POST @Path("/admin/{action}") @RolesAllowed("ADMINISTRATEUR")
+    @POST @Path("/admin/{action}") @RolesAllowed("perm:iam:admin")
     public Response admin(@PathParam("action") String action,@Context HttpServletRequest req,InputStream input) throws Exception {
         var who=identity(req,"iam:admin");
         if(who==null) return status(403);

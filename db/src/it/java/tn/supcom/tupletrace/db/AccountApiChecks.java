@@ -39,7 +39,8 @@ public final class AccountApiChecks {
 
     public static void main(String[] args) throws Exception {
         boolean timingOnly = args.length == 2 && "--timing".equals(args[1]);
-        if (args.length != 1 && !timingOnly) throw new IllegalArgumentException("Expected trust store and optional --timing");
+        boolean catalogOnly = args.length >= 2 && "--jwks".equals(args[1]);
+        if (args.length != 1 && !timingOnly && !catalogOnly) throw new IllegalArgumentException("Expected trust store and optional --timing or --jwks");
         var trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         trust.init(KeyStore.getInstance(Path.of(args[0]).toFile(), (char[]) null));
         var tls = SSLContext.getInstance("TLS");
@@ -54,15 +55,59 @@ public final class AccountApiChecks {
                 new LoginTimingChecks(db, client).run();
                 return;
             }
-            new AccountApiChecks(db, client).run();
+            var checks = new AccountApiChecks(db, client);
+            var published = checks.verifyPublicCatalog();
+            if (catalogOnly) {
+                assertEquals(Arrays.asList(args).subList(2, args.length), published, "Published key versions in order");
+                return;
+            }
+            assertFalse(published.isEmpty(), "Qualification requires an active signing key");
+            checks.run();
         }
         System.out.println("Contrôles HTTPS des comptes, des rôles, des organisations et des jetons réussis.");
+    }
+
+    private List<String> verifyPublicCatalog() throws Exception {
+        var reference = tokens(Clock.systemUTC());
+        var keys = reference.jwks().get("keys");
+        var expected = Json.createArrayBuilder();
+        for (var key : keys) {
+            assertEquals(Set.of("kid", "kty", "crv", "x"), key.keySet());
+            expected.add(Json.createObjectBuilder(key));
+        }
+
+        var response = request("/.well-known/jwks.json", null, null, 200);
+        assertTrue(response.headers().allValues("Cache-Control").contains("no-store"));
+        try (var reader = Json.createReader(new StringReader(response.body()))) {
+            assertEquals(Json.createObjectBuilder().add("keys", expected).build(), reader.readObject());
+        }
+        return keys.stream().map(key -> key.get("kid")).toList();
     }
 
     private void update(String sql, Object... values) throws SQLException {
         try (var stmt = operator.prepareStatement(sql)) {
             for (int i = 0; i < values.length; i++) stmt.setObject(i + 1, values[i]);
             stmt.executeUpdate();
+        }
+    }
+
+    private void setOrganizationReadPermission(boolean enabled) throws SQLException {
+        try (var stmt = operator.prepareStatement(
+                "SELECT tt.rbac_set_permission('ENQUETEUR','organizations:read',?,?)")) {
+            stmt.setBoolean(1, enabled);
+            stmt.setObject(2, UUID.randomUUID());
+            try (var rows = stmt.executeQuery()) {
+                assertTrue(rows.next(), "Policy function must return one row");
+                assertFalse(rows.next(), "Policy function must return exactly one row");
+            }
+        }
+        try (var stmt = operator.prepareStatement("""
+                SELECT enabled FROM tt.rbac_role_permission
+                WHERE role_name='ENQUETEUR' AND permission='organizations:read'
+                """); var rows = stmt.executeQuery()) {
+            assertTrue(rows.next(), "Policy binding must exist");
+            assertEquals(enabled, rows.getBoolean(1));
+            assertFalse(rows.next(), "Policy binding must be unique");
         }
     }
 
@@ -211,8 +256,22 @@ public final class AccountApiChecks {
         var missing = request("/organizations/" + UUID.randomUUID(), null, token, 404);
         problem(foreign.body(), 404, foreign.headers());
         problem(missing.body(), 404, missing.headers());
-        assertEquals("no-store", foreign.headers().firstValue("Cache-Control").orElseThrow());
-        checkEvent(foreign, "IAM_ORGANIZATION_NOT_FOUND", user, org, null);
+        for (var denial : List.of(foreign, missing)) {
+            assertEquals("no-store", denial.headers().firstValue("Cache-Control").orElseThrow());
+            assertTrue(denial.headers().firstValue("WWW-Authenticate").isEmpty());
+            checkOrganizationDecision(denial, "IAM_ORGANIZATION_NOT_FOUND");
+        }
+    }
+
+    private void checkOrganizationDecision(HttpResponse<String> response, String expectedEvent) throws SQLException {
+        checkEvent(response, expectedEvent, user, org, null);
+        try (var query = operator.prepareStatement("SELECT count(*) FROM tt.audit_event WHERE correlation_id=?")) {
+            query.setObject(1, correlationId(response));
+            try (var rows = query.executeQuery()) {
+                assertTrue(rows.next());
+                assertEquals(1, rows.getInt(1), "One audit decision per organization request");
+            }
+        }
     }
 
     private void assertProfile(HttpResponse<String> response, UUID account, UUID organization, String... roles) {
@@ -278,8 +337,20 @@ public final class AccountApiChecks {
         request(mine, null, null, 401);
         checkEvent(request("/private", null, token, 403), "IAM_AUTHORIZATION_DENIED", user, org, null);
         checkScope(token);
-        // Cette URL accepte toute identité au niveau servlet. L'EJB impose seul le rôle AUDITEUR.
-        request(mine, null, token, 403);
+        checkOrganizationDecision(request(mine, null, token, 403), "IAM_AUTHORIZATION_DENIED");
+
+        // A delegated ordinary role can carry the permission without satisfying the route's MFA policy.
+        update("INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'ENQUETEUR')", org, user);
+        try {
+            setOrganizationReadPermission(true);
+            checkOrganizationDecision(request(mine, null, token, 403), "IAM_AUTHORIZATION_DENIED");
+        } finally {
+            setOrganizationReadPermission(false);
+            update("DELETE FROM tt.role_assignment WHERE user_id=? AND role_name='ENQUETEUR'", user);
+        }
+        var invalidOrganizationToken = request(mine, null, "invalid", 401);
+        assertEquals("Bearer realm=\"TupleTrace\"", invalidOrganizationToken.headers()
+                .firstValue("WWW-Authenticate").orElseThrow());
         request("/auth/factor/revoke", "{}", token, 403);
         update(grant, org, user);
         for (String role : List.of("ADMINISTRATEUR", "PROPRIETAIRE", "AUDITEUR")) {
@@ -321,10 +392,12 @@ public final class AccountApiChecks {
         request("/audit",null,token,403);
         login(email, password, accepted, 401);
         request("/private", null, token, 200);
-        var metadata = request(mine, null, token, 200);
-        try (var reader = Json.createReader(new StringReader(metadata.body()))) {
-            assertEquals(org.toString(), reader.readObject().getString("id"));
-        }
+        var deniedScope = request(mine, null, auditToken, 403);
+        assertEquals("Bearer error=\"insufficient_scope\"", deniedScope.headers()
+                .firstValue("WWW-Authenticate").orElseThrow());
+        checkOrganizationDecision(deniedScope, "IAM_AUTHORIZATION_DENIED");
+        checkScope(auditToken);
+        checkOrganizationDecision(request(mine, null, token, 403), "IAM_AUTHORIZATION_DENIED");
         checkScope(token);
         var colleagueSeed = enroll(colleague);
         String wrongCode = "000000";
@@ -338,7 +411,7 @@ public final class AccountApiChecks {
         String otherToken = login(colleagueEmail, colleaguePassword, TotpFactor.code(colleagueSeed,step()), 200);
         assertProfile(request("/auth/me?user=" + user + "&organization=" + org, null, otherToken, 200),
                 colleague, other, "AUDITEUR");
-        request("/organizations/" + other, null, otherToken, 200);
+        request("/organizations/" + other, null, otherToken, 403);
         request(mine, null, otherToken, 404);
         request("/private", null, null, 401);
         for (String role : List.of("PROPRIETAIRE", "ADMINISTRATEUR", "GESTIONNAIRE", "ENQUETEUR", "DESTINATAIRE")) {
@@ -351,7 +424,7 @@ public final class AccountApiChecks {
         update("UPDATE tt.role_assignment SET role_name='AUDITEUR' WHERE user_id=?", user);
         update("INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'ENQUETEUR')", org, user);
         assertProfile(request("/auth/me", null, token, 200), user, org, "AUDITEUR", "ENQUETEUR");
-        request(mine, null, token, 200);
+        request(mine, null, token, 403);
         update("DELETE FROM tt.role_assignment WHERE user_id=?", user);
         assertProfile(request("/auth/me", null, token, 200), user, org);
         request(mine, null, token, 403);
@@ -378,9 +451,12 @@ public final class AccountApiChecks {
                 identity.tokenId(), Timestamp.from(identity.expiresAt()));
         request("/auth/me", null, token, 401);
         request("/private", null, token, 401);
+        request(mine, null, token, 401);
         request("/private", null, second, 200);
         var past = tokens(Clock.offset(Clock.systemUTC(), Duration.ofMinutes(-16)));
-        request("/private", null, past.issue(user, org), 401);
+        String expiredToken = past.issue(user, org);
+        request("/private", null, expiredToken, 401);
+        request(mine, null, expiredToken, 401);
         request("/private", null, tokens(Clock.systemUTC()).issue(user), 401);
         String[] parts = second.split("\\.");
         byte[] signed = Base64.getUrlDecoder().decode(parts[2]);
@@ -410,17 +486,17 @@ public final class AccountApiChecks {
             var failedLogout = request("/auth/logout", "{}", second, 500);
             assertNoSuccess(failedLogout, "IAM_LOGOUT");
             problem(failedLogout.body(), 500, failedLogout.headers());
-            request(mine, null, second, 200);
+            request("/auth/me", null, second, 200);
             var failedRevocation = request("/auth/factor/revoke", "{}", second, 500);
             problem(failedRevocation.body(), 500, failedRevocation.headers());
             assertNoSuccess(failedRevocation, "IAM_FACTOR_REVOKED");
         } finally {
             update("GRANT EXECUTE ON FUNCTION " + audit + " TO tt_app");
         }
-        request(mine, null, second, 200);
+        request("/auth/me", null, second, 200);
         var revoked = request("/auth/factor/revoke", foreignSelector, second, 204);
         checkEvent(revoked, "IAM_FACTOR_REVOKED", user, org, identity.proof().factor());
-        request("/organizations/" + other, null, otherToken, 200);
+        request("/auth/me", null, otherToken, 200);
         try (var stmt = operator.prepareStatement("SELECT count(*) FROM tt.totp_factor WHERE user_id=?")) {
             stmt.setObject(1, user);
             try (var row = stmt.executeQuery()) {

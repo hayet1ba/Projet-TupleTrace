@@ -81,15 +81,18 @@ Saisir la graine en Base32 majuscule dans la console sans écho. L'import refuse
 
 ## Autorisations OAuth de distribution
 
-Les scopes de distribution s'obtiennent séparément. Après authentification, OAuth refuse le scope si le rôle actif correspondant manque dans l'organisation du compte, puis recontrôle cette condition au moment de l'échange du code. L'API revalide le Bearer, le rôle actif et l'organisation à chaque appel.
+Les scopes de distribution s'obtiennent séparément. Après authentification, OAuth refuse le scope si la permission correspondante manque dans l'organisation du compte, puis recontrôle cette condition au moment de l'échange du code. L'API revalide le Bearer, les permissions des rôles actifs et l'organisation à chaque appel.
 
 | Méthode et chemin | Scope | Rôle actif |
 | --- | --- | --- |
 | GET ou POST /api/recipients | recipients:manage | GESTIONNAIRE |
+| GET /api/recipients/{id} | recipients:manage | GESTIONNAIRE |
+| POST /api/recipients/{id}/revoke | recipients:manage | GESTIONNAIRE |
+| POST /api/distributions/{id}/cancel | distributions:prepare ou distributions:validate | GESTIONNAIRE avec prepare, PROPRIETAIRE avec validate |
 | POST /api/distributions | distributions:prepare | GESTIONNAIRE |
 | GET /api/distributions ou /api/distributions/{id} | distributions:prepare ou distributions:validate | GESTIONNAIRE avec prepare, PROPRIETAIRE avec validate |
 | POST /api/distributions/{id}/validate | distributions:validate | PROPRIETAIRE avec TOTP récent |
-| POST /api/distributions/{id}/revoke | distributions:validate | PROPRIETAIRE |
+| POST /api/distributions/{id}/revoke | distributions:validate | PROPRIETAIRE avec TOTP récent |
 | GET /api/copies | copies:download | DESTINATAIRE |
 | POST /api/copies/{id}/links | copies:download | DESTINATAIRE |
 | GET /api/copies/{id}/download | copies:download | DESTINATAIRE avec un lien valide |
@@ -98,7 +101,7 @@ Les paramètres {id} sont des UUID. Le service métier peut appeler `public bool
 
 Le téléchargement exige à la fois un Bearer et le jeton de lien transmis dans X-Download-Token. CORS accepte cet en-tête sur le précontrôle du GET de téléchargement depuis une origine OAuth enregistrée. L'en-tête n'est pas exposé en réponse. Garder sa valeur hors des URL, journaux et traces du proxy. Le format standard des journaux d'accès configuré pour WildFly n'enregistre pas cet en-tête.
 
-V17 étend le catalogue des scopes persistés. Les services de distribution et de téléchargement doivent vérifier la propriété des copies, l'organisation, le 404 uniforme sur une ressource refusée et l'interdiction de valider sa propre préparation. V16 contrôle la consommation du lien, les quotas, la révocation et la chaîne du registre. Le rôle GESTIONNAIRE avec prepare et le rôle PROPRIETAIRE avec validate sont confirmés pour l'annulation. Son chemin et sa méthode HTTP restent à confirmer avant ouverture, tout comme la forme des mutations sur un destinataire. Les routes métiers de distribution ne sont pas déployées dans cette révision.
+V17 étend le catalogue des scopes persistés. Les services de distribution et de téléchargement doivent vérifier la propriété des copies, l'organisation, le 404 uniforme sur une ressource refusée et l'interdiction de valider sa propre préparation. V16 contrôle la consommation du lien, les quotas, la révocation et la chaîne du registre. L’annulation concerne une distribution PENDING de la même organisation. Les ressources métier sont livrées par les PR #31 à #34. Une délégation de permission conserve les exigences de rôle statutaire du contrat de distribution.
 
 ## Évolution vers OAuth
 
@@ -174,3 +177,102 @@ La capacit? et le rejet de la file @Asynchronous ne sont pas qualifi?s sous Wild
 ## Bloc D — Livraison configurable
 
 Le transport est désactivé par défaut. Le fournisseur configurable et les six comptes synthétiques sont décrits dans [le guide VS Code](../local/README.md). Le mode local dépose les messages dans une boîte privée sur disque. Le mode SMTP exige STARTTLS, la vérification du nom du serveur et des identifiants gérés hors code. Les liens utilisent des fragments et les routes React correspondantes restent à qualifier. Les garanties de consommation et de révocation du bloc C restent applicables.
+
+
+## Contrat IAM des investigations à intégrer
+
+Le contrat prévoit uniquement `POST /api/investigations/{uuid}` avec un corps `text/csv`. Le serveur authentifie le Bearer, vérifie le scope autonome `investigations:run`, la permission PostgreSQL du même nom et le rôle actif ENQUETEUR dans son organisation. Cette opération ne demande pas de TOTP supplémentaire. Les exigences de connexion du compte et les restrictions sur les preuves de récupération continuent de s’appliquer.
+
+Avant activation, Cheima et Yosr doivent convenir du numéro de migration et du responsable du vocabulaire d’audit. La migration suivante devra étendre `tt.oauth_interaction.oauth_interaction_scope_check` en conservant les valeurs V19, inscrire la permission dans `tt.rbac_permission` et établir son association initiale avec ENQUETEUR. V18 refuse tout INSERT de liaison dans tt.rbac_audit_change. Prévoir dans la future migration une initialisation réservée au propriétaire SQL des six liaisons désactivées sous verrou, puis activer uniquement ENQUETEUR via tt.rbac_set_permission avec corrélation. Restaurer et vérifier les gardes dans la même transaction, sans droit supplémentaire pour tt_app. Le préfixe INVESTIGATION ne relève pas de la contrainte de distribution V15. Prévoir une contrainte ciblée si le vocabulaire de ce préfixe doit être fermé.
+
+Cheima raccordera le catalogue OAuth, le consentement, la vérification à l’échange et à chaque requête, le précontrôle CORS (Authorization et Content-Type) et la garde Servlet au même contrat. Yosr fournit la ressource, le contrôle du CSV et de l’objet dans l’organisation, et l’écriture de INVESTIGATION_COMPLETED avec le résultat durable dans la même transaction. Ajouter cet événement au type Java métier avant compilation de la ressource. Qualifier le retrait de permission avec le même PASETO, un mauvais rôle, les autres méthodes et un UUID étranger avant ouverture.
+
+## Administrer le RBAC PostgreSQL (V18)
+
+La politique est commune aux organisations. Les membres et leurs rôles restent liés à une
+organisation dans `tt.role_assignment`. V18 conserve ces lignes et relie leurs noms à
+`tt.rbac_role`. `tt.rbac_permission` décrit les onze permissions. Chaque couple
+rôle–permission possède un identifiant stable et un indicateur `enabled` dans
+`tt.rbac_role_permission`. Voici les droits initiaux.
+
+| Rôle | Permissions initiales |
+| --- | --- |
+| PROPRIETAIRE | datasets:read, datasets:import, datasets:protect, distributions:validate |
+| GESTIONNAIRE | recipients:manage, distributions:prepare |
+| DESTINATAIRE | copies:download |
+| AUDITEUR | audit:read, private:read, organizations:read |
+| ADMINISTRATEUR | iam:admin |
+| ENQUETEUR | Aucune de ces onze permissions |
+
+Le service Java vérifie l'identité PASETO, via le mécanisme Jakarta Security qui l'appelle,
+l'organisation active, la méthode, le chemin, le scope et les groupes de permission relus
+pour cette requête. Les groupes techniques `perm:…` sont également utilisés par Servlet,
+EJB et Elytron. `/auth/me` continue à exposer les rôles fonctionnels. Une erreur de lecture
+de la politique ferme l'accès. Appliquer V18 avant le WAR et rejouer
+`ops/wildfly/authentication.cli` pour actualiser un realm préexistant.
+
+Les scopes canoniques restent une borne fixée par le protocole de l'application. La permission de
+distribution est vérifiée à l’authentification de l’interaction OAuth, à l’échange puis à la requête. Un scope dataset peut,
+comme en V17, être émis avant le contrôle métier. Le service exige la permission à l'appel.
+Le profil personnel, la déconnexion et la récupération restent des opérations sur son propre compte.
+L'exigence de TOTP récent pour la validation de distribution et l'administration IAM reste de cinq
+minutes. Le mode de récupération conserve son accès limité au profil et à la déconnexion.
+
+### Exemple de délégation et retrait
+
+Dans une base de qualification, avec le rôle PostgreSQL de maintenance, ces deux transactions
+permettent de vérifier la lecture de datasets par un ENQUETEUR ayant une preuve TOTP et un
+Bearer `datasets:read`. Exécuter la première, tester le GET avec le même jeton, puis exécuter la
+seconde et répéter le GET. Le premier GET attendu est 200, le dernier 403. La visibilité des
+jeux reste limitée à l'organisation du compte.
+
+```sql
+BEGIN;
+SELECT tt.rbac_set_permission('ENQUETEUR','datasets:read',true,gen_random_uuid());
+COMMIT;
+
+BEGIN;
+SELECT tt.rbac_set_permission('ENQUETEUR','datasets:read',false,gen_random_uuid());
+COMMIT;
+```
+
+Utiliser cette fonction dans la procédure de changement approuvée. Seul le propriétaire SQL
+a initialement ce droit. Le compte applicatif et l'administrateur IAM ne peuvent pas modifier
+la politique. Associer la corrélation au ticket de changement pour identifier l'opérateur humain.
+Le changement et le maillon d'audit global portent sur le même identifiant d'association et
+sont validés ou annulés ensemble. Le trigger journalise aussi une modification directe de l'indicateur par le propriétaire SQL
+et génère une corrélation lorsqu'elle manque. Les identifiants des associations sont immuables.
+Un appel idempotent n'ajoute pas d'événement. Le propriétaire
+de la base conserve ses pouvoirs DDL et doit rester un compte de confiance distinct de l'application.
+
+Les décisions HTTP utilisent la politique visible au début de la requête. La révocation s'applique
+à la prochaine requête, y compris avec un jeton déjà délivré. Elle n'interrompt pas une requête
+déjà admise. Dans les opérations SQL protégées, `tt.rbac_allowed` verrouille l'association
+utilisée jusqu'à la fin de la transaction. Les règles de nomination IAM, de propriété des copies,
+de rôle statutaire dans les écritures de distribution, de registre signé et de séparation des
+personnes restent des contraintes supplémentaires. Étendre ces dernières exige une décision métier
+avec Yosr. La politique de récupération et le filtrage des objets par organisation restent applicables.
+
+### Reproduire la qualification
+
+Utiliser uniquement une instance PostgreSQL 17 éphémère, initialisée avec
+`ops/postgres/bootstrap.sql`, et une base vide nommée `tupletrace_test`. Fournir
+`TT_JDBC_URL`, `TT_MIGRATION_PASSWORD` et `TT_APP_PASSWORD` par le mécanisme de secrets
+de test. Exécuter à la racine avec Java 25.
+
+```powershell
+.\mvnw.cmd -B -ntp -Ppostgres-it clean verify
+.\mvnw.cmd -B -ntp -f db/pom.xml flyway:validate
+```
+
+Sur une seconde base jetable, également vide, qualifier la reprise.
+
+```powershell
+.\mvnw.cmd -B -ntp -f db/pom.xml "-Dflyway.target=17" flyway:migrate flyway:validate
+.\mvnw.cmd -B -ntp -f db/pom.xml flyway:migrate flyway:validate
+```
+
+Le scénario HTTPS de `OAuthHttpsChecks.datasetBoundary` utilise le déploiement de
+qualification WildFly et son certificat de confiance. Il retire le droit de lecture,
+le rétablit puis rend temporairement la fonction de lecture de politique inaccessible,
+en conservant le même Bearer. le refus et la restauration sont vérifiés sur la base jetable.

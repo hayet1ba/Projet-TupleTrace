@@ -14,11 +14,11 @@ import java.util.UUID;
 @Stateless
 @DenyAll
 @Path("/organizations")
-@OrganizationBound
 public class OrganizationResource {
     @GET
     @Path("/{organization}")
-    @RolesAllowed("AUDITEUR")
+    @OrganizationBound
+    @RolesAllowed("perm:organizations:read")
     @Produces(MediaType.APPLICATION_JSON)
     public Response organization(@PathParam("organization") UUID organization, @Context HttpServletRequest request) {
         var membership = (AccountDirectory.Membership) request.getAttribute(AccountDirectory.Membership.class.getName());

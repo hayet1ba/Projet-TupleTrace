@@ -10,8 +10,8 @@ import java.util.Map;
 import java.util.Set;
 
 @WebFilter(urlPatterns = {"/api/auth/me", "/api/auth/logout", "/api/auth/factor/revoke", "/api/audit", "/api/datasets", "/api/datasets/*",
-        "/api/iam/access/*", "/api/iam/admin/*", "/api/iam/recovery", "/api/recipients",
-        "/api/distributions", "/api/distributions/*", "/api/copies", "/api/copies/*"})
+        "/api/iam/access/*", "/api/iam/admin/*", "/api/iam/recovery", "/api/recipients", "/api/recipients/*",
+        "/api/distributions", "/api/distributions/*", "/api/copies", "/api/copies/*", "/api/organizations/*"})
 public class OAuthCors implements Filter {
     private static final class Config {
         private static final PublicClientRegistry CLIENTS = load();
@@ -29,6 +29,7 @@ public class OAuthCors implements Filter {
     }
 
     static boolean allowsMethod(String path, String method) {
+        if (OrganizationScopeFilter.isOrganizationRead(method, path)) return true;
         if (AccountAuthentication.datasetScope(method, path) != null || !DistributionAccess.options(method, path).isEmpty()) return true;
         return switch (path) {
             case "/api/auth/me", "/api/audit" -> "GET".equals(method);

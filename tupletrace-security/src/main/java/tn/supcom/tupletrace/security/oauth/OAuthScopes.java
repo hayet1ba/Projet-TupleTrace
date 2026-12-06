@@ -2,6 +2,8 @@ package tn.supcom.tupletrace.security.oauth;
 
 /** Closed vocabulary. Only canonical scope strings enter PostgreSQL and signed tokens. */
 public final class OAuthScopes {
+    public static final String ORGANIZATIONS_READ = "organizations:read";
+
     private OAuthScopes() {}
 
     static String requested(String value) {
@@ -12,7 +14,8 @@ public final class OAuthScopes {
     }
 
     public static boolean canonical(String value) {
-        return "datasets:protect".equals(value) || "iam:admin".equals(value) || "iam:recovery".equals(value) || "datasets:read".equals(value) || "datasets:import".equals(value) || "audit:read".equals(value) || "".equals(value) || "profile".equals(value) || "mfa:revoke".equals(value)
+        return ORGANIZATIONS_READ.equals(value)
+                || "datasets:protect".equals(value) || "iam:admin".equals(value) || "iam:recovery".equals(value) || "datasets:read".equals(value) || "datasets:import".equals(value) || "audit:read".equals(value) || "".equals(value) || "profile".equals(value) || "mfa:revoke".equals(value)
                 || "mfa:revoke profile".equals(value)
                 || "recipients:manage".equals(value) || "distributions:prepare".equals(value)
                 || "distributions:validate".equals(value) || "copies:download".equals(value);

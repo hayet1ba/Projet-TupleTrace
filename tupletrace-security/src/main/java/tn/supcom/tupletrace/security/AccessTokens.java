@@ -111,14 +111,22 @@ public final class AccessTokens {
     }
 
     public Map<String, List<Map<String, String>>> jwks() throws SQLException, IOException, GeneralSecurityException {
-        var publicKeys = new ArrayList<Map<String, String>>();
+        var ids = new ArrayList<UUID>();
         try (var connection = database.getConnection();
              var query = connection.prepareStatement(SELECT + USABLE + " ORDER BY version"); var rows = query.executeQuery()) {
             while (rows.next()) {
-                UUID kid = rows.getObject(1, UUID.class);
-                publicKeys.add(Map.of("kid", kid.toString(), "kty", "OKP", "crv", "Ed25519",
-                        "x", AccessKeyStore.coordinate(keys.publicKey(kid))));
+                ids.add(rows.getObject(1, UUID.class));
             }
+        }
+        return jwks(ids);
+    }
+
+    /** Formats public certificates for the ordered, eligible platform key identifiers. */
+    public Map<String, List<Map<String, String>>> jwks(List<UUID> ids) throws IOException, GeneralSecurityException {
+        var publicKeys = new ArrayList<Map<String, String>>();
+        for (UUID kid : ids) {
+            publicKeys.add(Map.of("kid", kid.toString(), "kty", "OKP", "crv", "Ed25519",
+                    "x", AccessKeyStore.coordinate(keys.publicKey(kid))));
         }
         return Map.of("keys", List.copyOf(publicKeys));
     }

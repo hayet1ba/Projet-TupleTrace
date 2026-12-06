@@ -6,12 +6,15 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "17 3,15 * * *"
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -53,6 +56,18 @@ jobs:
           install -d -m 700 "$TT_KEY_DIR"
           (umask 077; keytool -genseckey -alias tt-totp -keyalg AES -keysize 256 -storetype PKCS12 \
             -keystore "$TT_KEY_DIR/totp.p12" -storepass:env TT_KEYSTORE_PASSWORD)
+          export TT_DATASET_KEYSTORE_PASSWORD="$TT_KEYSTORE_PASSWORD"
+          export TT_MARKING_KEYSTORE_PASSWORD="$TT_KEYSTORE_PASSWORD"
+          export TT_REGISTRY_KEYSTORE_PASSWORD="$TT_KEYSTORE_PASSWORD"
+          export TT_DATASET_DIR="$RUNNER_TEMP/dataset-files"
+          install -d -m 700 "$TT_DATASET_DIR"
+          keytool -genseckey -alias tt-datasets-v1 -keyalg AES -keysize 256 -storetype PKCS12 \
+            -keystore "$TT_KEY_DIR/datasets.p12" -storepass:env TT_DATASET_KEYSTORE_PASSWORD >/dev/null
+          keytool -genseckey -alias tt-marking-v1 -keyalg AES -keysize 256 -storetype PKCS12 \
+            -keystore "$TT_KEY_DIR/marking.p12" -storepass:env TT_MARKING_KEYSTORE_PASSWORD >/dev/null
+          keytool -genkeypair -keyalg Ed25519 -alias tt-registry-concurrency -storetype PKCS12 \
+            -keystore "$TT_KEY_DIR/tt-registry-concurrency.p12" -storepass:env TT_REGISTRY_KEYSTORE_PASSWORD \
+            -keypass:env TT_REGISTRY_KEYSTORE_PASSWORD -dname 'CN=TupleTrace CI registry' -validity 2 >/dev/null
           kid=$(PGHOST=127.0.0.1 PGDATABASE="$TT_DATABASE" python3 ops/keys/manage.py rotate)
           export TT_EXPECTED_KID="$kid"
           export -n TT_MIGRATION_PASSWORD
@@ -104,6 +119,16 @@ jobs:
           javac -cp tupletrace-api/target/classes -d "$RUNNER_TEMP/checkpoint-classes" ops/audit/AuditCheckpoint*.java
           TT_MIGRATION_PASSWORD="$TT_MIGRATION_PASSWORD" java -cp "$RUNNER_TEMP/checkpoint-classes:tupletrace-api/target/classes:$classpath" AuditCheckpointChecks
           TT_MIGRATION_PASSWORD="$TT_MIGRATION_PASSWORD" python3 ci/init-test-accounts.py --oauth-owner "$classpath" "$server/standalone/configuration/application.keystore"
+          TT_OWNER_PASSWORD=$(openssl rand -hex 32)
+          TT_OWNER_SEED=$(openssl rand -base64 20)
+          echo "::add-mask::$TT_OWNER_PASSWORD"
+          echo "::add-mask::$TT_OWNER_SEED"
+          export TT_OWNER_PASSWORD TT_OWNER_SEED
+          TT_MIGRATION_PASSWORD="$TT_MIGRATION_PASSWORD" java -cp "$classpath" \
+            tn.supcom.tupletrace.db.OAuthHttpsChecks "$server/standalone/configuration/application.keystore" --distribution-concurrency
+          TT_MIGRATION_PASSWORD="$TT_MIGRATION_PASSWORD" java -cp "$classpath" \
+            tn.supcom.tupletrace.db.OAuthHttpsChecks "$server/standalone/configuration/application.keystore" --distribution-contract
+          unset TT_OWNER_PASSWORD TT_OWNER_SEED
           printf 'Dependencies: deployment.tupletrace.war\n' > "$RUNNER_TEMP/probe.mf"
           jar --create --file "$RUNNER_TEMP/probe.jar" --manifest "$RUNNER_TEMP/probe.mf" \
             -C tupletrace-api/target/test-classes tn/supcom/tupletrace/probe
@@ -132,6 +157,7 @@ jobs:
           fi
 
   flyway-upgrade:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -148,6 +174,7 @@ jobs:
         run: bash ci/check-flyway-upgrade.sh
 
   secrets:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -173,9 +200,11 @@ jobs:
         run: '"$RUNNER_TEMP/gitleaks-bin/gitleaks" git --log-opts="--all" --redact=100 --exit-code=1 .'
 
   sca:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && vars.TT_SECURITY_ANALYSIS == 'true')
+    if: github.event_name == 'schedule' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && vars.TT_SECURITY_ANALYSIS == 'true')
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 240
+    env:
+      DC_GOAL: org.owasp:dependency-check-maven:12.2.2
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -184,13 +213,97 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - name: OWASP Dependency-Check
+      - name: Identifier le lot de données NVD
+        id: period
+        run: echo "slot=$(date -u +%Y%m%d)-$((10#$(date -u +%H) / 12))" >> "$GITHUB_OUTPUT"
+      - name: Restaurer le dernier catalogue complet
+        id: dc-cache
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/dependency-check-data
+          key: dc-linux-12.2.2-nist-v1-${{ steps.period.outputs.slot }}
+          restore-keys: dc-linux-12.2.2-nist-v1-
+      - name: Actualiser le catalogue depuis les fichiers publics NIST
+        env:
+          RESTORED: ${{ steps.dc-cache.outputs.cache-matched-key }}
         run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/dependency-check-data"
+          install -d -m 700 "$dir"
+          echo "Catalogue initial : ${RESTORED:-téléchargement complet}" >> "$GITHUB_STEP_SUMMARY"
+          for delay in 0 60 180; do
+            sleep "$delay"
+            if sh ./mvnw -B -ntp -N "$DC_GOAL:update-only" -DdataDirectory="$dir" \
+                '-DnvdDatafeedUrl=https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-{0}.json.gz' \
+                -DnvdValidForHours=12 -DfailOnError=true 2>&1 | tee "$RUNNER_TEMP/dc-update.log"; then
+              test -s "$dir/odc.mv.db"
+              exit 0
+            fi
+            if ! grep -Eiq '(status|HTTP|response).*429|too many requests' "$RUNNER_TEMP/dc-update.log"; then break; fi
+            echo "::warning::Le fournisseur de données a limité les requêtes (HTTP 429)."
+          done
+          echo "Mise à jour impossible. Scan bloqué avant analyse." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+      - name: Conserver le catalogue après fermeture de H2
+        if: steps.dc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/dependency-check-data
+          key: ${{ steps.dc-cache.outputs.cache-primary-key }}
+      - name: Analyser les dépendances avec le catalogue qualifié
+        if: github.event_name != 'schedule'
+        run: |
+          set -euo pipefail
           sh ./mvnw -B -ntp -DskipTests install
-          sh ./mvnw -B -ntp org.owasp:dependency-check-maven:12.2.2:aggregate -DfailBuildOnCVSS=7
+          sh ./mvnw -B -ntp "$DC_GOAL:aggregate" -DdataDirectory="$RUNNER_TEMP/dependency-check-data" \
+            -DautoUpdate=false -DfailOnError=true -DfailBuildOnCVSS=7 -Dformats=HTML,JSON,XML
+          for ext in html json xml; do test -s "target/dependency-check-report.$ext"; done
+          python3 - <<'PY'
+          import json
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+          report = json.loads(Path("target/dependency-check-report.json").read_text())
+          sources = {s["name"]: s["timestamp"] for s in report["scanInfo"]["dataSource"]}
+          now = datetime.now(timezone.utc)
+          for key, limit in (("NVD Cache Last Checked", 24), ("NVD Cache Last Modified", 72)):
+              timestamp = datetime.fromisoformat(sources[key])
+              if not timedelta(0) <= now - timestamp <= timedelta(hours=limit):
+                  raise SystemExit(f"Catalogue NVD hors limite : {key}")
+          if not report["dependencies"]:
+              raise SystemExit("Aucune dependance analysee")
+          print(f"Catalogue NVD valide. Dependances analysees : {len(report['dependencies'])}")
+          PY
+          echo "Analyse complète et seuil CVSS 7 respecté." >> "$GITHUB_STEP_SUMMARY"
+      - name: Produire le journal technique SCA
+        if: always()
+        env:
+          CACHE_HIT: ${{ steps.dc-cache.outputs.cache-hit }}
+          RESULT: ${{ job.status }}
+        run: |
+          printf 'engine=12.2.2\ncatalogue=NIST-CVE-2.0\ncache_exact=%s\nresultat=%s\n' \
+            "$CACHE_HIT" "$RESULT" > "$RUNNER_TEMP/dc-status.txt"
+          if [[ -f "$RUNNER_TEMP/dc-update.log" ]]; then
+            printf 'reponses_429_derniere_tentative=%s\n' \
+              "$(grep -Eic '(status|HTTP|response).*429|too many requests' "$RUNNER_TEMP/dc-update.log" || true)" \
+              >> "$RUNNER_TEMP/dc-status.txt"
+          fi
+      - name: Publier le journal technique SCA
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dependency-check-status
+          path: ${{ runner.temp }}/dc-status.txt
+          if-no-files-found: error
+      - name: Publier le rapport Dependency-Check
+        if: always() && github.event_name != 'schedule' && hashFiles('**/target/dependency-check-report.*') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dependency-check-report
+          path: '**/target/dependency-check-report.*'
+          if-no-files-found: warn
 
   sast:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && vars.TT_SECURITY_ANALYSIS == 'true')
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && vars.TT_SECURITY_ANALYSIS == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
