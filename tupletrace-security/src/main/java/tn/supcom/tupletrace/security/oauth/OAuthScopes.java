@@ -4,6 +4,8 @@ package tn.supcom.tupletrace.security.oauth;
 public final class OAuthScopes {
     public static final String ORGANIZATIONS_READ = "organizations:read";
 
+    public static final String INVESTIGATIONS_RUN = "investigations:run";
+
     private OAuthScopes() {}
 
     static String requested(String value) {
@@ -14,7 +16,7 @@ public final class OAuthScopes {
     }
 
     public static boolean canonical(String value) {
-        return ORGANIZATIONS_READ.equals(value)
+        return ORGANIZATIONS_READ.equals(value) || INVESTIGATIONS_RUN.equals(value)
                 || "datasets:protect".equals(value) || "iam:admin".equals(value) || "iam:recovery".equals(value) || "datasets:read".equals(value) || "datasets:import".equals(value) || "audit:read".equals(value) || "".equals(value) || "profile".equals(value) || "mfa:revoke".equals(value)
                 || "mfa:revoke profile".equals(value)
                 || "recipients:manage".equals(value) || "distributions:prepare".equals(value)

@@ -95,6 +95,7 @@
   <security-constraint>
     <web-resource-collection>
       <web-resource-name>OAuth bearer CORS preflight</web-resource-name>
+      <url-pattern>/api/investigations/*</url-pattern>
       <url-pattern>/api/organizations/*</url-pattern>
       <url-pattern>/api/auth/me</url-pattern><url-pattern>/api/auth/logout</url-pattern>
       <url-pattern>/api/auth/factor/revoke</url-pattern><url-pattern>/api/audit</url-pattern><url-pattern>/api/datasets</url-pattern>
@@ -187,6 +188,13 @@
     <auth-constraint><role-name>perm:copies:download</role-name></auth-constraint>
     <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
   </security-constraint>
+  <security-constraint>
+    <web-resource-collection><web-resource-name>Investigation</web-resource-name><url-pattern>/api/investigations/*</url-pattern><http-method>POST</http-method></web-resource-collection>
+    <auth-constraint><role-name>perm:investigations:run</role-name></auth-constraint>
+    <user-data-constraint><transport-guarantee>CONFIDENTIAL</transport-guarantee></user-data-constraint>
+  </security-constraint>
+  <security-role><role-name>ENQUETEUR</role-name></security-role>
+  <security-role><role-name>perm:investigations:run</role-name></security-role>
   <security-role><role-name>GESTIONNAIRE</role-name></security-role>
   <security-role><role-name>DESTINATAIRE</role-name></security-role>
   <security-role><role-name>ADMINISTRATEUR</role-name></security-role>

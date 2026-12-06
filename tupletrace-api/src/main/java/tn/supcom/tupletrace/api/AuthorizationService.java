@@ -23,8 +23,10 @@ final class AuthorizationService {
         boolean organizationRead = OAuthScopes.ORGANIZATIONS_READ.equals(scope);
         if (organizationRead && (proof == null || proof.recovered())) return false;
         var distribution = DistributionAccess.forScope(scope);
-        if (!organizationRead && distribution == null) return true;
-        String sql = distribution == null ? "SELECT tt.rbac_allowed(?,?,?)" : """
+        String role = OAuthScopes.INVESTIGATIONS_RUN.equals(scope) ? "ENQUETEUR"
+                : distribution == null ? null : distribution.statutoryRole;
+        if (!organizationRead && role == null) return true;
+        String sql = role == null ? "SELECT tt.rbac_allowed(?,?,?)" : """
                 SELECT tt.rbac_allowed(?,?,?) AND EXISTS (
                     SELECT FROM tt.role_assignment WHERE user_id=? AND organization_id=? AND role_name=?)
                 """;
@@ -32,10 +34,10 @@ final class AuthorizationService {
             query.setObject(1, subject);
             query.setObject(2, organization);
             query.setString(3, scope);
-            if (distribution != null) {
+            if (role != null) {
                 query.setObject(4, subject);
                 query.setObject(5, organization);
-                query.setString(6, distribution.statutoryRole);
+                query.setString(6, role);
             }
             try (var rows = query.executeQuery()) {
                 return rows.next() && rows.getBoolean(1);
@@ -49,6 +51,8 @@ final class AuthorizationService {
                 || !member.organization().equals(token.organization())
                 || !AccountAuthentication.scopeAllows(token.oauthScope(), method, path)) return false;
         var groups = member.groups();
+        if (AccountAuthentication.isInvestigationRun(method, path))
+            return groups.contains("ENQUETEUR") && hasPermission(groups, OAuthScopes.INVESTIGATIONS_RUN);
         // Delegating a previously privileged operation must not downgrade its factor assurance.
         boolean strong = token.proof() != null && !token.proof().recovered();
         if ((AccountAuthentication.datasetNamespace(path) || path.equals("/api/audit")
