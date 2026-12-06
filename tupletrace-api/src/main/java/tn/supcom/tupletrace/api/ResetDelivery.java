@@ -1,6 +1,7 @@
 package tn.supcom.tupletrace.api;
 
 import jakarta.annotation.Resource;
+import jakarta.annotation.security.RolesAllowed;
 import jakarta.ejb.*;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -12,10 +13,12 @@ import tn.supcom.tupletrace.security.oauth.OAuthSecret;
 @Stateless
 @TransactionAttribute(TransactionAttributeType.NOT_SUPPORTED)
 public class ResetDelivery {
+    static final String INVOKER_ROLE = "IAM_RESET_DISPATCH";
     @Inject Instance<IamDelivery> delivery;
     @Resource(lookup="java:/jdbc/TupleTraceDS") DataSource database;
 
     @Asynchronous
+    @RolesAllowed(INVOKER_ROLE)
     public void request(String mail,UUID correlation) {
         if (!delivery.isResolvable() || !delivery.get().available()) return;
         var secret=OAuthSecret.generate();
