@@ -146,8 +146,9 @@ public class OAuthServlet extends HttpServlet {
                         otp.isEmpty() ? null : otp, InetAddress.getByName(req.getRemoteAddr()), RequestCorrelation.current(req));
                 boolean allowed = transactions.run(db -> {
                     store.authenticate(db, handle, account);
+                    boolean mayGrant = AuthorizationService.canGrant(db, account.subject(), account.organization(), view.scope(), account.proof());
                     auditInteraction(db, handle, AuditTrail.ProtocolEvent.AUTHENTICATION_SUCCEEDED, correlation);
-                    if (AuthorizationService.canGrant(db, account.subject(), account.organization(), view.scope(), account.proof())) {
+                    if (mayGrant) {
                         return true;
                     }
                     store.deny(db, handle);
@@ -178,8 +179,9 @@ public class OAuthServlet extends HttpServlet {
                 try {
                     issued = store.approve(db, handle);
                 } catch (OAuthError.Failure refusal) {
-                    if (!OAuthScopes.ORGANIZATIONS_READ.equals(view.scope())
-                            || refusal.error() != OAuthError.ACCESS_DENIED) throw refusal;
+                    boolean checkedAtConsent = OAuthScopes.ORGANIZATIONS_READ.equals(view.scope())
+                            || OAuthScopes.INVESTIGATIONS_RUN.equals(view.scope());
+                    if (!checkedAtConsent || refusal.error() != OAuthError.ACCESS_DENIED) throw refusal;
                     // Close the interaction before appending its terminal refusal.
                     store.deny(db, handle);
                     auditInteraction(db, handle, AuditTrail.ProtocolEvent.OAUTH_AUTHORIZATION_DENIED, correlation);
@@ -341,6 +343,7 @@ public class OAuthServlet extends HttpServlet {
                         ("datasets:import".equals(view.scope()) ? "Importer un jeu de données dans votre organisation." : "") +
                         ("audit:read".equals(view.scope()) ? "Consulter le journal de votre organisation." : "") +
                         (OAuthScopes.ORGANIZATIONS_READ.equals(view.scope()) ? "Consulter votre organisation." : "") +
+                        (OAuthScopes.INVESTIGATIONS_RUN.equals(view.scope()) ? "Analyser un extrait suspect." : "") +
                         ("recipients:manage".equals(view.scope()) ? "Consulter et inscrire les destinataires de votre organisation." : "") +
                         ("distributions:prepare".equals(view.scope()) ? "Préparer une distribution dans votre organisation." : "") +
                         ("distributions:validate".equals(view.scope()) ? "Valider une distribution préparée par une autre personne." : "") +

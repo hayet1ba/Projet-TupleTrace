@@ -183,9 +183,19 @@ Le transport est désactivé par défaut. Le fournisseur configurable et les six
 
 Le contrat prévoit uniquement `POST /api/investigations/{uuid}` avec un corps `text/csv`. Le serveur authentifie le Bearer, vérifie le scope autonome `investigations:run`, la permission PostgreSQL du même nom et le rôle actif ENQUETEUR dans son organisation. Cette opération ne demande pas de TOTP supplémentaire. Les exigences de connexion du compte et les restrictions sur les preuves de récupération continuent de s’appliquer.
 
-Avant activation, Cheima et Yosr doivent convenir du numéro de migration et du responsable du vocabulaire d’audit. La migration suivante devra étendre `tt.oauth_interaction.oauth_interaction_scope_check` en conservant les valeurs V19, inscrire la permission dans `tt.rbac_permission` et établir son association initiale avec ENQUETEUR. V18 refuse tout INSERT de liaison dans tt.rbac_audit_change. Prévoir dans la future migration une initialisation réservée au propriétaire SQL des six liaisons désactivées sous verrou, puis activer uniquement ENQUETEUR via tt.rbac_set_permission avec corrélation. Restaurer et vérifier les gardes dans la même transaction, sans droit supplémentaire pour tt_app. Le préfixe INVESTIGATION ne relève pas de la contrainte de distribution V15. Prévoir une contrainte ciblée si le vocabulaire de ce préfixe doit être fermé.
+V20 doit ajouter le scope autonome et la permission `investigations:run` pour le rôle ENQUETEUR. La garde IAM exige aussi le rôle statutaire et relit la permission courante.
 
-Cheima raccordera le catalogue OAuth, le consentement, la vérification à l’échange et à chaque requête, le précontrôle CORS (Authorization et Content-Type) et la garde Servlet au même contrat. Yosr fournit la ressource, le contrôle du CSV et de l’objet dans l’organisation, et l’écriture de INVESTIGATION_COMPLETED avec le résultat durable dans la même transaction. Ajouter cet événement au type Java métier avant compilation de la ressource. Qualifier le retrait de permission avec le même PASETO, un mauvais rôle, les autres méthodes et un UUID étranger avant ouverture.
+La PR métier #44 ajoute le contrôle de `perm:investigations:run` dans la ressource et l'événement `INVESTIGATION_COMPLETED`. Un échec d'audit produit un HTTP 503 sans remise du rapport. La qualification HTTPS métier avec OAuthHttpsChecks suit V20. La révocation pendant le calcul reste à confirmer avec Yosr. Voir [le contrat métier](../../docs/contrat-enquete.md).
+
+### Choix du jeton d'accès
+
+L'équipe a retenu PASETO v4.public avec Ed25519 à la place de JWT ES256. Le serveur vérifie la signature, la clé identifiée par le kid, l'émetteur, l'audience, les bornes temporelles et les claims attendus. La durée maximale est de 15 minutes. La révocation des jetons et l'invalidation des sessions sont persistées en base.
+
+La rotation des clés conserve brièvement l'ancienne clé en vérification seule. Elle est distincte de la rotation des refresh tokens, absente du flux actuel. Cet écart avec SR-AUT-04 reste documenté.
+
+### Premier build Maven
+
+Exécuter le premier build avec accès aux dépôts Maven configurés. Un build hors ligne exige un cache complet, dont `org.hibernate.orm:hibernate-processor` dans la version du POM du WAR. Le processeur génère les implémentations Jakarta Data pendant la compilation.
 
 ## Administrer le RBAC PostgreSQL (V18)
 
