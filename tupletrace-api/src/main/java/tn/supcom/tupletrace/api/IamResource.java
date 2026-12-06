@@ -25,12 +25,11 @@ import tn.supcom.tupletrace.security.oauth.OAuthSecret;
 public class IamResource {
     @Inject OAuthTransactions transactions;
     @Inject Instance<IamDelivery> delivery;
-    @Inject ResetDelivery resets;
     @Resource(lookup="java:/jdbc/TupleTraceDS") DataSource database;
 
-    private static Response status(int code) { return Response.status(code).header("Cache-Control","no-store").build(); }
+    static Response status(int code) { return Response.status(code).header("Cache-Control","no-store").build(); }
 
-    private static JsonObject fields(HttpServletRequest req,InputStream input,Set<String> keys) throws IOException {
+    static JsonObject fields(HttpServletRequest req,InputStream input,Set<String> keys) throws IOException {
         if(req.getQueryString()!=null || !req.isSecure()) return null;
         byte[] bytes=input.readNBytes(8193);
         try(var reader=Json.createReader(new ByteArrayInputStream(bytes))) {
@@ -41,7 +40,7 @@ public class IamResource {
         finally { Arrays.fill(bytes,(byte)0); }
     }
 
-    private static String mail(JsonObject fields) {
+    static String mail(JsonObject fields) {
         String value=fields.getString("email").strip().toLowerCase(Locale.ROOT);
         if(value.length()>254 || !value.matches("[a-z0-9._%+-]+@[a-z0-9-]+(?:[.][a-z0-9-]+)+"))
             throw new IllegalArgumentException("Invalid recipient");
@@ -56,20 +55,6 @@ public class IamResource {
     @POST @Path("/access/{action}") @PermitAll
     public Response access(@PathParam("action") String action,@Context HttpServletRequest req,InputStream input) throws Exception {
         var id=RequestCorrelation.current(req);
-        if(action.equals("request-reset")) {
-            var data=fields(req,input,Set.of("email"));
-            if(data==null) return status(400);
-            String address;
-            try { address=mail(data); } catch(IllegalArgumentException invalid) { return status(202); }
-            boolean accepted=transactions.run(db->{
-                try(var q=db.prepareStatement("SELECT tt.iam_admit_reset(?::inet)")) {
-                    q.setString(1,req.getRemoteAddr().split("%",2)[0]);
-                    try(var r=q.executeQuery()) { return r.next() && r.getBoolean(1); }
-                }
-            });
-            if(accepted) resets.request(address,id);
-            return status(202);
-        }
         String purpose=switch(action) { case "activate" -> "invite"; case "reset" -> "reset"; default -> null; };
         if(purpose==null) return status(404);
         var data=fields(req,input,Set.of("token","password"));
