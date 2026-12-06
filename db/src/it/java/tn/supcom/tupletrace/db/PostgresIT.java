@@ -90,12 +90,65 @@ class PostgresIT {
         var migrations = flyway.info().all();
         var versions = java.util.Arrays.stream(migrations).filter(m -> m.getVersion() != null)
                 .map(m -> m.getVersion().getVersion()).collect(java.util.stream.Collectors.toSet());
-        for (int i = 1; i <= 17; i++) assertTrue(versions.contains(Integer.toString(i)), "Missing V" + i);
+        for (int i = 1; i <= 19; i++) assertTrue(versions.contains(Integer.toString(i)), "Missing V" + i);
         assertEquals(migrations.length, initialMigrations);
         for (var migration : migrations) assertTrue(migration.getState().isResolved() && migration.getState().isApplied());
         flyway.validate();
         assertEquals(0, flyway.migrate().migrationsExecuted);
         assertEquals(initialMigrations, flyway.info().applied().length);
+    }
+
+    @Test
+    void policyChangesAreAtomicAuditedAndVisibleOnTheNextDecision() throws Exception {
+        UUID org = UUID.randomUUID(), user = UUID.randomUUID(), change = UUID.randomUUID();
+        UUID revoke = UUID.randomUUID();
+        String decide = "SELECT tt.rbac_allowed(?,?,'datasets:read')";
+        String policy = "SELECT tt.rbac_set_permission('ENQUETEUR','datasets:read',?,?)";
+        try (var operator = migrator(); var runtime = application()) {
+            execute(operator, "INSERT INTO tt.organization(id,name,status) VALUES (?,'RBAC test','ACTIVE')", org);
+            execute(operator, "INSERT INTO tt.app_user(id,organization_id,email,status) VALUES (?,?,?,'ACTIVE')",
+                    user, org, user + "@example.invalid");
+            execute(operator, "INSERT INTO tt.role_assignment VALUES (?,?,'ENQUETEUR')", org, user);
+            operator.setAutoCommit(false);
+            runtime.setAutoCommit(false);
+            try {
+                assertEquals("f", scalar(runtime, decide, user, org));
+                expectSqlState(runtime, "42501", policy, true, change);
+                expectSqlState(runtime, "42501", "SELECT tt.append_audit_event(NULL,NULL,'RBAC_PERMISSION_GRANTED',?,?)", change,user);
+                assertEquals("f", scalar(runtime, "SELECT has_function_privilege(current_user,"
+                        + "'tt.consume_download_authorized(uuid,uuid,uuid,bytea,uuid)','EXECUTE')"));
+                assertEquals("f", scalar(runtime, "SELECT has_function_privilege(current_user,"
+                        + "'tt.iam_admin_authorized(uuid,uuid,uuid,timestamptz,text,uuid,text,text,bytea,uuid)','EXECUTE')"));
+                expectSqlState(runtime, "42501", "UPDATE tt.rbac_role_permission SET enabled=true");
+                execute(operator, policy, true, change);
+                assertEquals("f", scalar(runtime, "SELECT EXISTS(SELECT FROM tt.rbac_permissions(?,?) p WHERE p='datasets:read')", user, org));
+                operator.rollback();
+                assertEquals("0", scalar(operator, "SELECT count(*) FROM tt.audit_event WHERE correlation_id=?", change));
+                execute(operator, policy, true, change);
+                operator.commit();
+                assertEquals("t", scalar(runtime, decide, user, org));
+                assertEquals("f", scalar(runtime, decide, user, UUID.randomUUID()));
+                assertEquals("1", scalar(operator, "SELECT count(*) FROM tt.audit_event WHERE event_type='RBAC_PERMISSION_GRANTED' AND correlation_id=?", change));
+                execute(operator, "SET LOCAL lock_timeout='500ms'");
+                expectSqlState(operator, "55P03", policy, false, revoke);
+                operator.rollback();
+                runtime.commit();
+                execute(operator, policy, false, revoke);
+                operator.commit();
+                assertEquals("f", scalar(runtime, decide, user, org));
+                execute(operator, "UPDATE tt.rbac_role_permission SET enabled=true WHERE role_name='ENQUETEUR' AND permission='datasets:read'");
+                assertEquals("1", scalar(operator, "SELECT count(*) FROM tt.rbac_role_permission b JOIN tt.audit_event e"
+                        + " ON e.target_id=b.id AND e.correlation_id<>? WHERE b.role_name='ENQUETEUR'"
+                        + " AND b.permission='datasets:read' AND e.event_type='RBAC_PERMISSION_GRANTED'", change));
+                operator.rollback();
+                assertEquals("1", scalar(operator, "SELECT count(*) FROM tt.audit_event WHERE event_type='RBAC_PERMISSION_REVOKED' AND correlation_id=?", revoke));
+            } finally {
+                runtime.rollback();
+                operator.rollback();
+                execute(operator, policy, false, revoke);
+                operator.commit();
+            }
+        }
     }
 
     @Test
@@ -181,6 +234,16 @@ class PostgresIT {
             assertEquals("f",scalar(db,operation,admin,org,factor,"grant",admin,null,"AUDITEUR",null,correlation));
             assertEquals("t",scalar(db,operation,admin,org,factor,"grant",ordinary,null,"ENQUETEUR",null,correlation));
             assertEquals("f",scalar(db,"SELECT tt.iam_session_current(?,clock_timestamp()-interval '1 minute')",ordinary));
+            var removal = UUID.randomUUID();
+            var beforeRemoval = db.setSavepoint();
+            assertEquals("t", scalar(db, operation, admin, org, factor, "remove", ordinary, null, "ENQUETEUR", null, removal));
+            String membership = "SELECT EXISTS(SELECT FROM tt.role_assignment WHERE user_id=? AND organization_id=? AND role_name='ENQUETEUR')";
+            String removalAudit = "SELECT count(*) FROM tt.audit_event WHERE event_type='IAM_ROLE_REMOVED' AND correlation_id=?";
+            assertEquals("f", scalar(db, membership, ordinary, org));
+            assertEquals("1", scalar(db, removalAudit, removal));
+            db.rollback(beforeRemoval);
+            assertEquals("t", scalar(db, membership, ordinary, org));
+            assertEquals("0", scalar(db, removalAudit, removal));
             assertEquals("t",scalar(db,operation,admin,org,factor,"suspend",ordinary,null,null,null,correlation));
             assertEquals("f",scalar(db,"SELECT tt.iam_session_current(?,clock_timestamp())",ordinary));
             String address=UUID.randomUUID()+"@example.invalid";

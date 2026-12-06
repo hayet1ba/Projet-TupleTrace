@@ -53,21 +53,20 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
                 var proof = token.proof();
                 if (proof == null && (member.privileged() || member.factor() != null)) return unauthorized(response);
                 if (proof != null && (!member.confirmed() || !proof.factor().equals(member.factor()))) return unauthorized(response);
-                boolean scopeAccepted = scopeAllows(token.oauthScope(), request.getMethod(), path)
-                        && (token.oauthScope() != null || legacyRouteAllows(request));
                 if (proof != null && proof.recovered() && (member.privileged()
                         || !java.util.Set.of("/api/auth/me","/api/auth/logout").contains(path))) return unauthorized(response);
-                var distribution = DistributionAccess.forScope(token.oauthScope());
-                if (!scopeAccepted || !datasetRoleAllows(path, member.groups())
-                        || (path.equals("/api/audit") && !member.groups().contains("AUDITEUR"))
-                        || (distribution != null && DistributionAccess.namespace(path)
-                                && !distribution.permits(member.groups(), token, path, java.time.Instant.now()))) {
-                    try (var db = database.getConnection()) {
-                        AuditTrail.append(db,token,AuditTrail.Event.IAM_AUTHORIZATION_DENIED,null,RequestCorrelation.current(request));
+                // The method-bound REST filter checks the requested organization before authorizing this read.
+                if (!OrganizationScopeFilter.isOrganizationRead(request.getMethod(), path)) {
+                    boolean scopeAccepted = scopeAccepted(token, request, path);
+                    if (!scopeAccepted || !AuthorizationService.allows(token, member, request.getMethod(),
+                            path, java.time.Instant.now())) {
+                        try (var db = database.getConnection()) {
+                            AuditTrail.append(db,token,AuditTrail.Event.IAM_AUTHORIZATION_DENIED,null,RequestCorrelation.current(request));
+                        }
+                        securityProblem(response, 403);
+                        if (!scopeAccepted) response.setHeader("WWW-Authenticate", "Bearer error=\"insufficient_scope\"");
+                        return AuthenticationStatus.SEND_FAILURE;
                     }
-                    securityProblem(response, 403);
-                    if (!scopeAccepted) response.setHeader("WWW-Authenticate", "Bearer error=\"insufficient_scope\"");
-                    return AuthenticationStatus.SEND_FAILURE;
                 }
                 request.setAttribute(AccessTokens.Identity.class.getName(), token);
                 request.setAttribute(AccountDirectory.Membership.class.getName(), member);
@@ -75,30 +74,22 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
             }
             return unauthorized(response);
         } catch (IOException | GeneralSecurityException | SQLException unavailable) {
-            securityProblem(response, 503);
-            response.setHeader("Cache-Control", "no-store");
+            response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
             return AuthenticationStatus.SEND_FAILURE;
         }
     }
 
     private static void securityProblem(HttpServletResponse response, int status) {
-        response.setStatus(status);
-        response.setHeader("Cache-Control","no-store");
-        response.setContentType("application/problem+json");
         try {
             var id = java.util.UUID.fromString(response.getHeader(RequestCorrelation.HEADER));
-            response.getWriter().write(ProblemResponses.body(status, id.toString()));
+            ProblemResponses.writeServlet(response, status, id);
         } catch (IOException unavailable) {
             // The client disconnected. Preserve the original security decision.
         }
     }
 
-    private static boolean datasetNamespace(String path) {
+    static boolean datasetNamespace(String path) {
         return path.equals("/api/datasets") || path.startsWith("/api/datasets/") || path.startsWith("/api/datasets;");
-    }
-
-    static boolean datasetRoleAllows(String path, java.util.Set<String> roles) {
-        return !datasetNamespace(path) || roles.contains("PROPRIETAIRE");
     }
 
     static String datasetScope(String method, String path) {
@@ -116,6 +107,11 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
     private static final java.util.regex.Pattern DATASET_ITEM = java.util.regex.Pattern.compile(
             "/api/datasets/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
 
+    static boolean scopeAccepted(AccessTokens.Identity token, HttpServletRequest request, String path) {
+        return scopeAllows(token.oauthScope(), request.getMethod(), path)
+                && (token.oauthScope() != null || legacyRouteAllows(request));
+    }
+
     static boolean legacyRouteAllows(HttpServletRequest request) {
         // The container matches its canonical path, while OAuth requires the exact requested path.
         try {
@@ -127,6 +123,7 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
     }
 
     static boolean scopeAllows(String scope, String method, String path) {
+        if (OrganizationScopeFilter.isOrganizationRead(method, path)) return OAuthScopes.ORGANIZATIONS_READ.equals(scope);
         if (path.startsWith("/api/iam/admin/")) return method.equals("POST") && "iam:admin".equals(scope)
                 && java.util.Set.of("invite","grant","remove","suspend","revoke").contains(path.substring("/api/iam/admin/".length()));
         if (path.equals("/api/iam/recovery")) return method.equals("POST") && "iam:recovery".equals(scope);
@@ -155,11 +152,10 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
         try {
             auditAnonymousDenial(java.util.UUID.fromString(response.getHeader(RequestCorrelation.HEADER)));
         } catch (SQLException unavailable) {
-            securityProblem(response,503);
+            response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
             return AuthenticationStatus.SEND_FAILURE;
         }
         securityProblem(response, 401);
-        response.setHeader("Cache-Control", "no-store");
         response.setHeader("WWW-Authenticate", "Bearer realm=\"TupleTrace\"");
         return AuthenticationStatus.SEND_FAILURE;
     }

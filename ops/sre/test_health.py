@@ -13,7 +13,7 @@ class HealthTests(unittest.TestCase):
         response = client.getresponse.return_value
         response.status = 200
         response.read.return_value = b'{"status":"UP"}'
-        self.assertTrue(health.probe("localhost", 8443, None, ssl.TLSVersion.TLSv1_3))
+        self.assertTrue(health.probe("localhost", 8443, None))
         context = connection.call_args.kwargs["context"]
         self.assertTrue(context.check_hostname)
         self.assertEqual(ssl.CERT_REQUIRED, context.verify_mode)
@@ -21,9 +21,9 @@ class HealthTests(unittest.TestCase):
         self.assertEqual(context.minimum_version, context.maximum_version)
         response.read.assert_called_with(1025)
         response.read.return_value = b" " * 1010 + b'{"status":"UP"}'
-        self.assertFalse(health.probe("localhost", 8443, None, ssl.TLSVersion.TLSv1_3))
+        self.assertFalse(health.probe("localhost", 8443, None))
 
     @patch("health.http.client.HTTPSConnection")
     def test_refuses_certificate_errors(self, connection):
         connection.return_value.connect.side_effect = ssl.SSLCertVerificationError()
-        self.assertFalse(health.probe("localhost", 8443, None, ssl.TLSVersion.TLSv1_2))
+        self.assertFalse(health.probe("localhost", 8443, None))

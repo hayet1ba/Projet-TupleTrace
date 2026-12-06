@@ -16,10 +16,10 @@ class DatasetAccessRulesTest {
 
     @Test
     void onlyAnOwnerReachesTheImportRoute() {
-        assertTrue(AccountAuthentication.datasetRoleAllows("/api/datasets", Set.of("PROPRIETAIRE")));
-        assertFalse(AccountAuthentication.datasetRoleAllows("/api/datasets", Set.of("AUDITEUR")));
-        assertFalse(AccountAuthentication.datasetRoleAllows("/api/datasets", Set.of("DESTINATAIRE")));
-        assertFalse(AccountAuthentication.datasetRoleAllows("/api/datasets", Set.of()));
+        assertTrue(AuthorizationService.hasPermission(Set.of("perm:datasets:read"),"datasets:read"));
+        assertFalse(AuthorizationService.hasPermission(Set.of("AUDITEUR"),"datasets:read"));
+        assertFalse(AuthorizationService.hasPermission(Set.of("DESTINATAIRE"),"datasets:read"));
+        assertFalse(AuthorizationService.hasPermission(Set.of(),"datasets:read"));
     }
 
     @Test

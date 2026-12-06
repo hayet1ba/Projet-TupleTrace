@@ -144,11 +144,10 @@ public class OAuthServlet extends HttpServlet {
             try {
                 var account = VerifiedAccount.verify(database, directory::loginMembership, email, password,
                         otp.isEmpty() ? null : otp, InetAddress.getByName(req.getRemoteAddr()), RequestCorrelation.current(req));
-                var distribution = DistributionAccess.forScope(view.scope());
                 boolean allowed = transactions.run(db -> {
                     store.authenticate(db, handle, account);
                     auditInteraction(db, handle, AuditTrail.ProtocolEvent.AUTHENTICATION_SUCCEEDED, correlation);
-                    if (distribution == null || distribution.canGrant(directory, db, account.subject(), account.organization())) {
+                    if (AuthorizationService.canGrant(db, account.subject(), account.organization(), view.scope(), account.proof())) {
                         return true;
                     }
                     store.deny(db, handle);
@@ -175,11 +174,25 @@ public class OAuthServlet extends HttpServlet {
             redirect(res, req.getContextPath() + INTERACTION);
         } else if (!pending && decision.equals("allow")) {
             var code = transactions.run(db -> {
-                var issued = store.approve(db, handle);
+                tn.supcom.tupletrace.security.oauth.OAuthSecret issued;
+                try {
+                    issued = store.approve(db, handle);
+                } catch (OAuthError.Failure refusal) {
+                    if (!OAuthScopes.ORGANIZATIONS_READ.equals(view.scope())
+                            || refusal.error() != OAuthError.ACCESS_DENIED) throw refusal;
+                    // Close the interaction before appending its terminal refusal.
+                    store.deny(db, handle);
+                    auditInteraction(db, handle, AuditTrail.ProtocolEvent.OAUTH_AUTHORIZATION_DENIED, correlation);
+                    return null;
+                }
                 auditInteraction(db, handle, AuditTrail.ProtocolEvent.OAUTH_AUTHORIZATION_GRANTED, correlation);
                 return issued;
             });
             cookie(res, "", 0);
+            if (code == null) {
+                redirect(res, view.redirectUri() + "?error=access_denied&state=" + enc(view.state()));
+                return;
+            }
             redirect(res, view.redirectUri() + "?code=" + code.value() + "&state=" + enc(view.state()));
         } else throw new BadRequest();
     }
@@ -327,6 +340,7 @@ public class OAuthServlet extends HttpServlet {
                         ("datasets:protect".equals(view.scope()) ? "Protéger un jeu de données de votre organisation." : "") +
                         ("datasets:import".equals(view.scope()) ? "Importer un jeu de données dans votre organisation." : "") +
                         ("audit:read".equals(view.scope()) ? "Consulter le journal de votre organisation." : "") +
+                        (OAuthScopes.ORGANIZATIONS_READ.equals(view.scope()) ? "Consulter votre organisation." : "") +
                         ("recipients:manage".equals(view.scope()) ? "Consulter et inscrire les destinataires de votre organisation." : "") +
                         ("distributions:prepare".equals(view.scope()) ? "Préparer une distribution dans votre organisation." : "") +
                         ("distributions:validate".equals(view.scope()) ? "Valider une distribution préparée par une autre personne." : "") +

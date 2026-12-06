@@ -47,8 +47,8 @@ class OAuthBoundaryTest {
         assertFalse(AccountAuthentication.scopeAllows("datasets:read","GET",path+"/123"));
         assertFalse(AccountAuthentication.scopeAllows("datasets:read","POST",path));
         assertFalse(AccountAuthentication.scopeAllows(null,"POST",path));
-        assertTrue(AccountAuthentication.datasetRoleAllows(path,java.util.Set.of("PROPRIETAIRE")));
-        assertFalse(AccountAuthentication.datasetRoleAllows(path,java.util.Set.of("AUDITEUR","ADMINISTRATEUR")));
+        assertTrue(AuthorizationService.hasPermission(java.util.Set.of("perm:datasets:import"),"datasets:import"));
+        assertFalse(AuthorizationService.hasPermission(java.util.Set.of("AUDITEUR","ADMINISTRATEUR"),"datasets:import"));
     }
 
     @Test void datasetDetailAndProtectionRequireExactUuidPathAndScope() {
@@ -60,7 +60,7 @@ class OAuthBoundaryTest {
         assertFalse(AccountAuthentication.scopeAllows("datasets:protect","POST",path+"/protect/"));
         assertFalse(AccountAuthentication.scopeAllows("datasets:read","GET",path+";x"));
         assertFalse(AccountAuthentication.scopeAllows(null,"GET",path));
-        assertFalse(AccountAuthentication.datasetRoleAllows(path,java.util.Set.of("ADMINISTRATEUR")));
+        assertFalse(AuthorizationService.hasPermission(java.util.Set.of("ADMINISTRATEUR"),"datasets:import"));
     }
 
     @Test void scopeLimitsTheResourceServerBeforeRoleChecks() {
@@ -91,6 +91,10 @@ class OAuthBoundaryTest {
         var download = "/api/copies/" + id + "/download";
         for (var route : new String[][] {
                 {"GET", "/api/recipients", "recipients:manage"},
+                {"GET", "/api/recipients/" + id, "recipients:manage"},
+                {"POST", "/api/recipients/" + id + "/revoke", "recipients:manage"},
+                {"POST", "/api/distributions/" + id + "/cancel", "distributions:prepare"},
+                {"POST", "/api/distributions/" + id + "/cancel", "distributions:validate"},
                 {"POST", "/api/recipients", "recipients:manage"},
                 {"POST", "/api/distributions", "distributions:prepare"},
                 {"GET", "/api/distributions", "distributions:prepare"},
@@ -113,7 +117,8 @@ class OAuthBoundaryTest {
                 {"PUT", "/api/recipients"}, {"DELETE", "/api/recipients/" + id},
                 {"POST", "/api/recipients/" + id}, {"GET", "/api/recipients/"},
                 {"GET", validate}, {"POST", validate + "/"}, {"POST", validate.replace(id, "123")},
-                {"POST", "/api/distributions/" + id + "/cancel"}, {"DELETE", "/api/distributions/" + id},
+                {"GET", "/api/distributions/" + id + "/cancel"}, {"POST", "/api/recipients/no-id/revoke"},
+                {"GET", "/api/recipients/" + id + "/revoke"}, {"POST", "/api/recipients/" + id + "/cancel"}, {"DELETE", "/api/distributions/" + id},
                 {"POST", "/api/distributions;ignored"}, {"GET", download + ";ignored"},
                 {"HEAD", download}, {"POST", download}, {"GET", "/api/copies/" + id + "/links"},
                 {"GET", "/api/copies/mine"}, {"POST", "/api/copies"}
@@ -140,9 +145,9 @@ class OAuthBoundaryTest {
         var stale = new tn.supcom.tupletrace.security.TotpFactor.Proof(factor, now.minusSeconds(301), false);
         var future = new tn.supcom.tupletrace.security.TotpFactor.Proof(factor, now.plusSeconds(1), false);
         var recovered = new tn.supcom.tupletrace.security.TotpFactor.Proof(factor, now, true);
-        var owner = java.util.Set.of("PROPRIETAIRE");
-        var manager = java.util.Set.of("GESTIONNAIRE");
-        var recipient = java.util.Set.of("DESTINATAIRE");
+        var owner = java.util.Set.of("PROPRIETAIRE", "perm:distributions:validate");
+        var manager = java.util.Set.of("GESTIONNAIRE", "perm:recipients:manage", "perm:distributions:prepare");
+        var recipient = java.util.Set.of("perm:copies:download");
         var id = "01234567-89ab-cdef-0123-456789abcdef";
         var validation = "/api/distributions/" + id + "/validate";
         var authenticated = identity(recent);
@@ -152,24 +157,70 @@ class OAuthBoundaryTest {
         assertFalse(identity(stale).hasRecentTotp(now));
         assertFalse(identity(future).hasRecentTotp(now));
         assertFalse(identity(recovered).hasRecentTotp(now));
-        assertTrue(DistributionAccess.RECIPIENTS.allowsRole(manager));
-        assertFalse(DistributionAccess.RECIPIENTS.allowsRole(owner));
-        assertFalse(DistributionAccess.RECIPIENTS.allowsRole(recipient));
-        assertTrue(DistributionAccess.PREPARE.allowsRole(manager));
-        assertFalse(DistributionAccess.PREPARE.allowsRole(owner));
+        assertTrue(DistributionAccess.RECIPIENTS.hasPermission(manager));
+        assertFalse(DistributionAccess.RECIPIENTS.hasPermission(owner));
+        assertFalse(DistributionAccess.RECIPIENTS.hasPermission(recipient));
+        assertTrue(DistributionAccess.PREPARE.hasPermission(manager));
+        assertFalse(DistributionAccess.PREPARE.hasPermission(owner));
         assertTrue(DistributionAccess.VALIDATE.permits(owner, authenticated, validation, now));
         assertTrue(DistributionAccess.VALIDATE.permits(owner, identity(stale), "/api/distributions", now));
         assertFalse(DistributionAccess.VALIDATE.permits(manager, authenticated, validation, now));
         assertFalse(DistributionAccess.VALIDATE.permits(owner, identity(null), validation, now));
         assertFalse(DistributionAccess.VALIDATE.permits(owner, identity(stale), validation, now));
+        var revocation = "/api/distributions/" + id + "/revoke";
+        assertFalse(DistributionAccess.VALIDATE.permits(owner, identity(stale), revocation, now));
+        assertTrue(DistributionAccess.VALIDATE.permits(owner, authenticated, revocation, now));
         assertFalse(DistributionAccess.VALIDATE.permits(owner, identity(future), validation, now));
         assertFalse(DistributionAccess.VALIDATE.permits(owner, identity(recovered), validation, now));
-        assertTrue(DistributionAccess.DOWNLOAD.allowsRole(recipient));
-        assertFalse(DistributionAccess.DOWNLOAD.allowsRole(owner));
+        var cancel = "/api/distributions/" + id + "/cancel";
+        assertTrue(DistributionAccess.PREPARE.permits(manager, identity(null), cancel, now));
+        assertTrue(DistributionAccess.VALIDATE.permits(owner, identity(stale), cancel, now));
+        assertFalse(DistributionAccess.PREPARE.permits(Set.of("PROPRIETAIRE", "perm:distributions:prepare"), authenticated, cancel, now));
+        assertFalse(DistributionAccess.RECIPIENTS.permits(Set.of("perm:recipients:manage"), authenticated, "/api/recipients/" + id, now));
+        assertTrue(DistributionAccess.DOWNLOAD.hasPermission(recipient));
+        assertFalse(DistributionAccess.DOWNLOAD.hasPermission(owner));
         for (var operation : DistributionAccess.values()) {
-            assertFalse(operation.allowsRole(java.util.Set.of()));
-            assertFalse(operation.allowsRole(java.util.Set.of("ADMINISTRATEUR", "AUDITEUR", "ENQUETEUR")));
+            assertFalse(operation.hasPermission(java.util.Set.of()));
+            assertFalse(operation.hasPermission(java.util.Set.of("ADMINISTRATEUR", "AUDITEUR", "ENQUETEUR")));
         }
+    }
+
+    @Test void cancellationNeedsItsRoleAndPermissionButNoAdditionalFactor() {
+        var user = java.util.UUID.randomUUID();
+        var org = java.util.UUID.randomUUID();
+        var now = java.time.Instant.now();
+        var path = "/api/distributions/" + java.util.UUID.randomUUID();
+        for (var pair : new String[][] {{"PROPRIETAIRE", "distributions:validate"}, {"GESTIONNAIRE", "distributions:prepare"}}) {
+            var token = new tn.supcom.tupletrace.security.AccessTokens.Identity(user, java.util.UUID.randomUUID(),
+                    now.plusSeconds(60), org, null, pair[1]);
+            var member = new AccountDirectory.Membership(user, org, "fixture", false, null, false,
+                    Set.of(pair[0], "perm:" + pair[1]));
+            assertTrue(AuthorizationService.allows(token, member, "POST", path + "/cancel", now));
+            assertFalse(AuthorizationService.allows(token, member, "POST", path + "/validate", now));
+            assertFalse(AuthorizationService.allows(token, member, "POST", path + "/revoke", now));
+        }
+    }
+
+    @Test void permissionRequiresMatchingSubjectOrganizationScopeAndFactor() {
+        var user = java.util.UUID.randomUUID();
+        var org = java.util.UUID.randomUUID();
+        var now = java.time.Instant.now();
+        var proof = new tn.supcom.tupletrace.security.TotpFactor.Proof(java.util.UUID.randomUUID(), now, false);
+        var token = new tn.supcom.tupletrace.security.AccessTokens.Identity(user, java.util.UUID.randomUUID(),
+                now.plusSeconds(60), org, proof, "datasets:read");
+        var member = new AccountDirectory.Membership(user, org, "fixture", false, proof.factor(), true,
+                Set.of("perm:datasets:read"));
+        assertTrue(AuthorizationService.allows(token, member, "GET", "/api/datasets", now));
+        assertFalse(AuthorizationService.allows(token, member, "POST", "/api/datasets", now));
+        assertFalse(AuthorizationService.allows(token, null, "GET", "/api/datasets", now));
+        assertFalse(AuthorizationService.allows(token, new AccountDirectory.Membership(user,
+                java.util.UUID.randomUUID(), "fixture", false, proof.factor(), true, member.groups()),
+                "GET", "/api/datasets", now));
+        assertFalse(AuthorizationService.allows(token, new AccountDirectory.Membership(user, org,
+                "fixture", true, proof.factor(), true, Set.of("PROPRIETAIRE")), "GET", "/api/datasets", now));
+        var weak = new tn.supcom.tupletrace.security.AccessTokens.Identity(user, token.tokenId(),
+                token.expiresAt(), org, null, token.oauthScope());
+        assertFalse(AuthorizationService.allows(weak, member, "GET", "/api/datasets", now));
     }
 
     private static tn.supcom.tupletrace.security.AccessTokens.Identity identity(

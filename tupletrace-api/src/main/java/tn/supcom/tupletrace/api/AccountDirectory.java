@@ -39,7 +39,8 @@ public class AccountDirectory {
                 LEFT JOIN tt.totp_status f ON f.user_id=u.id
                 CROSS JOIN LATERAL (
                     SELECT bool_or(tt.privileged_role(r.role_name)) AS privileged,
-                           array_prepend('AUTHENTICATED_ACCOUNT', array_agg(r.role_name)) AS groups
+                           array_prepend('AUTHENTICATED_ACCOUNT', array_agg(r.role_name))
+                           || ARRAY(SELECT 'perm:' || p FROM tt.rbac_permissions(u.id,o.id) AS p) AS groups
                     FROM tt.role_assignment r WHERE r.user_id=u.id AND r.organization_id=o.id
                 ) roles
                 WHERE u.id=? AND u.status='ACTIVE' AND o.status='ACTIVE'
