@@ -107,4 +107,72 @@ class ValidationPartsTest {
         assertFalse(DistributionResource.scopeMatchesRole("distributions:prepare", false, true));
         assertFalse(DistributionResource.scopeMatchesRole("copies:download", true, true));
     }
+
+    /** Horloge que le test avance à la main. */
+    private static final class ManualClock extends java.time.Clock {
+        private Instant now = Instant.parse("2026-12-06T10:00:00Z");
+
+        void advance(Duration duration) {
+            now = now.plus(duration);
+        }
+
+        @Override
+        public java.time.ZoneId getZone() {
+            return java.time.ZoneOffset.UTC;
+        }
+
+        @Override
+        public java.time.Clock withZone(java.time.ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+    }
+
+    /**
+     * L'appel asynchrone a été refusé (WFLYEJB0364) : le travail ne démarre jamais. Après le délai de grâce, le
+     * créneau est rendu, la distribution n'est plus « en cours » et peut être revalidée ; sans ce garde-fou,
+     * deux échecs bloqueraient toutes les validations du serveur jusqu'au redémarrage.
+     */
+    @Test
+    void anAcceptedValidationThatNeverStartsReleasesItsSlot() {
+        var clock = new ManualClock();
+        var tracker = new ValidationTracker(clock);
+        UUID orgA = UUID.randomUUID();
+        UUID orgB = UUID.randomUUID();
+        UUID lost = UUID.randomUUID();
+        UUID other = UUID.randomUUID();
+        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(orgA, lost));
+        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(orgB, other));
+        assertEquals(ValidationTracker.Start.LIMIT_REACHED, tracker.tryStart(UUID.randomUUID(), UUID.randomUUID()),
+                "deux validations au total");
+
+        clock.advance(ValidationTracker.START_GRACE.minusSeconds(1));
+        assertTrue(tracker.isRunning(lost), "dans le délai : peut encore démarrer");
+
+        clock.advance(Duration.ofSeconds(2));
+        assertFalse(tracker.isRunning(lost));
+        assertEquals(new ValidationTracker.Status(false, "UNAVAILABLE"), tracker.status(lost));
+        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(orgA, lost), "revalidable");
+    }
+
+    /** Une validation démarrée n'est jamais abandonnée par le garde-fou, même longue : seul finish la termine. */
+    @Test
+    void aStartedValidationIsNeverAbandoned() {
+        var clock = new ManualClock();
+        var tracker = new ValidationTracker(clock);
+        UUID org = UUID.randomUUID();
+        UUID distribution = UUID.randomUUID();
+        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(org, distribution));
+        tracker.started(distribution);
+        clock.advance(Duration.ofHours(6));
+        assertTrue(tracker.isRunning(distribution));
+        assertEquals(ValidationTracker.Start.DISTRIBUTION_BUSY, tracker.tryStart(org, distribution));
+        tracker.finish(distribution, Optional.empty());
+        assertEquals(new ValidationTracker.Status(false, null), tracker.status(distribution));
+        tracker.started(UUID.randomUUID());     // sans effet pour une validation inconnue
+    }
 }
