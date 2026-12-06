@@ -7,6 +7,7 @@ import tn.supcom.tupletrace.security.TotpFactor;
 import tn.supcom.tupletrace.security.oauth.OAuthSecret;
 import tn.supcom.tupletrace.security.oauth.Pkce;
 
+
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import java.io.StringReader;
@@ -16,6 +17,8 @@ import java.net.http.*;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.sql.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.time.*;
 import java.util.*;
 import java.util.regex.Pattern;
@@ -61,6 +64,10 @@ public final class OAuthHttpsChecks {
             assertTrue(rows.next() && "tupletrace_test".equals(rows.getString(1)) && "tt_migrator".equals(rows.getString(2)));
             if (args.length == 2 && "--distribution-contract".equals(args[1])) {
                 new OAuthHttpsChecks(db, http).contractRoutes();
+                return;
+            }
+            if (args.length == 2 && "--distribution-concurrency".equals(args[1])) {
+                new OAuthHttpsChecks(db, http).distributionConcurrency();
                 return;
             }
             new OAuthHttpsChecks(db, http).verify();
@@ -511,6 +518,142 @@ public final class OAuthHttpsChecks {
     }
 
 
+    /** HTTPS et PostgreSQL réel : verrou du registre pendant la transaction de validation finale. */
+    private void distributionConcurrency() throws Exception {
+        UUID org = UUID.randomUUID(), destination = UUID.randomUUID(), recipient = UUID.randomUUID();
+        enrollManager(org);
+        String prepare = distributionBearer("distributions:prepare", "");
+        var validator = ownerMember(org);
+        String validate = validator.distributionBearer("distributions:validate", totp(ownerSeed()));
+        var importer = ownerMember(org);
+        String importBearer = importer.distributionBearer("datasets:import", totp(ownerSeed()));
+        var protector = ownerMember(org);
+        String protectBearer = protector.distributionBearer("datasets:protect", totp(ownerSeed()));
+        var foreign = new OAuthHttpsChecks(db, http);
+        foreign.enrollManager(UUID.randomUUID());
+        String foreignPrepare = foreign.distributionBearer("distributions:prepare", "");
+
+        var config = """
+                {"format":"COMMA_DOT","columns":[
+                  {"name":"record_id","type":"INTEGER","role":"CLE"},
+                  {"name":"sensor_id","type":"CATEGORY","role":"INTERDIT"},
+                  {"name":"temperature","type":"DECIMAL","precision":5,"scale":2,
+                   "role":"ELIGIBLE","tolerance":0.05,"step":0.01}]}
+                """;
+        var csv = new StringBuilder("record_id,sensor_id,temperature\n");
+        var random = new Random(org.getLeastSignificantBits());
+        for (int i = 0; i < 600; i++) {
+            csv.append(i).append(",S1,")
+                    .append(java.math.BigDecimal.valueOf(random.nextInt(-4000, 6001), 2)).append('\n');
+        }
+        String boundary = "TTConcurrency" + UUID.randomUUID().toString().replace("-", "");
+        String body = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"config\"\r\n\r\n"
+                + config + "\r\n--" + boundary
+                + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"synthetic.csv\""
+                + "\r\nContent-Type: text/csv\r\n\r\n" + csv + "\r\n--" + boundary + "--\r\n";
+        var imported = http.send(HttpRequest.newBuilder(URI.create(BASE + "/datasets"))
+                .timeout(Duration.ofSeconds(30)).header("Authorization", "Bearer " + importBearer)
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(201, imported.statusCode(), "synthetic HTTPS import");
+        UUID dataset = UUID.fromString(json(imported).getString("id"));
+        assertEquals(201, distributionRequest("POST", "/datasets/" + dataset + "/protect",
+                protectBearer, null).statusCode(), "synthetic HTTPS protection");
+        UUID protectedVersion;
+        try (var query = db.prepareStatement("SELECT id FROM tt.dataset_version "
+                + "WHERE dataset_id=? AND kind='PROTECTED'")) {
+            query.setObject(1, dataset);
+            try (var rows = query.executeQuery()) { assertTrue(rows.next()); protectedVersion = rows.getObject(1, UUID.class); }
+        }
+        sql("INSERT INTO tt.app_user(id,email,organization_id,status) VALUES (?,?,?,'ACTIVE')",
+                destination, destination + "@example.invalid", org);
+        sql("INSERT INTO tt.role_assignment VALUES (?,?,'DESTINATAIRE')", org, destination);
+        sql("INSERT INTO tt.recipient(id,organization_id,user_id,purpose,valid_until,created_by) "
+                + "VALUES (?,?,?,'qualification',statement_timestamp()+interval '1 day',?)",
+                recipient, org, destination, user);
+        sql("INSERT INTO tt.signing_key_version(organization_id,purpose,version,store_alias,status) "
+                + "VALUES (?,'REGISTRY',1,'tt-registry-concurrency','ACTIVE')", org);
+        UUID distribution = UUID.randomUUID();
+        sql("INSERT INTO tt.distribution(id,organization_id,dataset_id,version_id,prepared_by) "
+                + "VALUES (?,?,?,?,?)", distribution, org, dataset, protectedVersion, user);
+        sql("INSERT INTO tt.distribution_recipient(organization_id,distribution_id,recipient_id,quota) "
+                + "VALUES (?,?,?,2)", org, distribution, recipient);
+
+        String path = "/distributions/" + distribution;
+        try (var blocker = DriverManager.getConnection(System.getenv("TT_JDBC_URL"), "tt_migrator",
+                System.getenv("TT_MIGRATION_PASSWORD"))) {
+            blocker.setAutoCommit(false);
+            int blockerPid;
+            try (var query = blocker.createStatement(); var rows = query.executeQuery("SELECT pg_backend_pid()")) {
+                assertTrue(rows.next()); blockerPid = rows.getInt(1);
+            }
+            try (var lock = blocker.createStatement()) {
+                lock.execute("LOCK TABLE tt.registry_entry IN ACCESS EXCLUSIVE MODE");
+            }
+            try {
+                assertEquals(202, distributionRequest("POST", path + "/validate", validate, null).statusCode());
+                await(() -> {
+                    try (var query = db.prepareStatement("SELECT EXISTS (SELECT FROM pg_stat_activity "
+                            + "WHERE pid <> ? AND ? = ANY(pg_blocking_pids(pid)))")) {
+                        query.setInt(1, blockerPid); query.setInt(2, blockerPid);
+                        try (var rows = query.executeQuery()) { rows.next(); return rows.getBoolean(1); }
+                    }
+                }, Duration.ofSeconds(45), "validation blocked by registry lock");
+                assertEquals(409, distributionRequest("POST", path + "/cancel", prepare, null).statusCode());
+                assertEquals(409, distributionRequest("POST", path + "/cancel", validate, null).statusCode());
+                assertEquals(404, distributionRequest("POST", path + "/cancel", foreignPrepare, null).statusCode());
+                assertEquals(404, distributionRequest("POST", "/distributions/" + UUID.randomUUID()
+                        + "/cancel", foreignPrepare, null).statusCode());
+                assertEquals(0, auditCount(distribution, "DISTRIBUTION_FAILED"));
+            } finally {
+                blocker.rollback();
+            }
+        }
+        await(() -> "VALIDATED".equals(distributionState(distribution)), Duration.ofSeconds(60),
+                "validation completed after lock release");
+        assertEquals(1, auditCount(distribution, "DISTRIBUTION_VALIDATED"));
+        assertEquals(0, auditCount(distribution, "DISTRIBUTION_FAILED"));
+    }
+
+    private OAuthHttpsChecks ownerMember(UUID org) throws Exception {
+        var owner = new OAuthHttpsChecks(db, http);
+        sql("INSERT INTO tt.app_user(id,email,organization_id,status) VALUES (?,?,?,'ACTIVE')",
+                owner.user, owner.email, org);
+        PasswordAccounts.enroll(db, owner.user, password.toCharArray());
+        sql("INSERT INTO tt.role_assignment VALUES (?,?,'PROPRIETAIRE')", org, owner.user);
+        TotpFactor.enroll(db, owner.user, ownerSeed());
+        return owner;
+    }
+
+    private static byte[] ownerSeed() {
+        return Base64.getDecoder().decode(Objects.requireNonNull(System.getenv("TT_OWNER_SEED")));
+    }
+
+    @FunctionalInterface
+    private interface CheckedCondition { boolean ready() throws Exception; }
+
+    private static void await(CheckedCondition condition, Duration limit, String label) throws Exception {
+        long deadline = System.nanoTime() + limit.toNanos();
+        while (System.nanoTime() < deadline) {
+            if (condition.ready()) return;
+            new CountDownLatch(1).await(100, TimeUnit.MILLISECONDS);
+        }
+        fail("Timed out waiting for " + label);
+    }
+
+    private String distributionState(UUID distribution) throws SQLException {
+        try (var query = db.prepareStatement("SELECT state FROM tt.distribution WHERE id=?")) {
+            query.setObject(1, distribution);
+            try (var rows = query.executeQuery()) { assertTrue(rows.next()); return rows.getString(1); }
+        }
+    }
+
+    private int auditCount(UUID distribution, String event) throws SQLException {
+        try (var query = db.prepareStatement("SELECT count(*) FROM tt.audit_event WHERE target_id=? AND event_type=?")) {
+            query.setObject(1, distribution); query.setString(2, event);
+            try (var rows = query.executeQuery()) { assertTrue(rows.next()); return rows.getInt(1); }
+        }
+    }
     private void enrollManager(UUID org) throws Exception {
         sql("INSERT INTO tt.organization(id,name,status) VALUES (?,'Distribution authorization HTTPS','ACTIVE')",org);
         sql("INSERT INTO tt.app_user(id,email,organization_id,status) VALUES (?,?,?,'ACTIVE')",user,email,org);
