@@ -136,6 +136,7 @@ final class DistributionValidationService {
      */
     Optional<Code> run(BusinessTransactions transactions, Accepted accepted) {
         var source = accepted.source();
+        tracker.started(source.distributionId());       // le travail a réellement démarré (garde-fou du tracker)
         var files = new ArrayList<Path>();
         Code failure = null;
         try {
