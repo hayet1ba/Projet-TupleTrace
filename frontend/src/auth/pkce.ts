@@ -19,7 +19,8 @@ export type OAuthScope =
   | 'profile' | 'mfa:revoke'
   | 'datasets:read' | 'datasets:import' | 'datasets:protect'
   | 'audit:read' | 'iam:admin' | 'iam:recovery'
-  | 'recipients:manage' | 'distributions:prepare' | 'distributions:validate' | 'copies:download';
+  | 'recipients:manage' | 'distributions:prepare' | 'distributions:validate' | 'copies:download'
+  | 'investigations:run';
 
 /** Libellés pour expliquer à la personne ce que l'autorisation demandée permet. */
 export const SCOPE_LABELS: Record<OAuthScope, string> = {
@@ -35,6 +36,7 @@ export const SCOPE_LABELS: Record<OAuthScope, string> = {
   'distributions:prepare': 'préparer une distribution',
   'distributions:validate': 'valider ou révoquer une distribution',
   'copies:download': 'consulter et télécharger vos copies',
+  'investigations:run': 'lancer une enquête sur un extrait suspect',
 };
 
 const PENDING_KEY = 'tt.oauth.pending';

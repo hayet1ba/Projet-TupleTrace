@@ -68,6 +68,14 @@ export interface DownloadLink { id: string; token: string; maxUses: number; expi
 /** Les valeurs n, k, p, seuil viennent TOUJOURS du serveur (SR-INT-10). */
 export interface InvestigationResult {
   id: string; verdict: Verdict; reason: string; n?: number; k?: number; pValue?: number; threshold?: number;
+  /** Codes de raison du rapport (docs/contrat-enquete.md). */
+  reasons?: string[];
+  /** Copie attribuée : seulement pour COPY_IDENTIFIED. Un indice technique, pas une preuve de responsabilité. */
+  copy?: { recipientUserId: string; distributionId: string; signatureVerified: boolean };
+  seal?: { status: string; consistent: boolean | null };
+  limits?: string[];
+  /** Réponse complète du serveur (rapport + signature) : gardée en mémoire pour l'export, jamais stockée. */
+  signed?: unknown;
 }
 /** GET /api/audit : ni acteur ni empreinte ne sont exposés par le serveur. */
 export interface AuditEvent { position: number; occurredAt: string; event: string; traceId: string }

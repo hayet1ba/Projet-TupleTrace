@@ -48,7 +48,9 @@ export default function App() {
           <Route element={<RequireRole roles={['recipient']} />}>
             <Route element={<RequireScope scope="copies:download" />}><Route path="copies" element={<MyCopy />} /></Route>
           </Route>
-          <Route element={<RequireRole roles={['owner', 'investigator']} />}><Route path="investigations" element={<Investigations />} /></Route>
+          <Route element={<RequireRole roles={['investigator']} />}>
+            <Route element={<RequireScope scope="investigations:run" />}><Route path="investigations" element={<Investigations />} /></Route>
+          </Route>
           <Route element={<RequireRole roles={['admin']} />}><Route path="admin" element={<Admin />} /></Route>
           <Route element={<RequireRole roles={['auditor']} />}>
             <Route element={<RequireScope scope="audit:read" />}><Route path="audit" element={<Audit />} /></Route>

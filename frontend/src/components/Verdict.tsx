@@ -1,4 +1,5 @@
 import type { InvestigationResult, Verdict } from '../api/types';
+import { sealText } from '../lib/investigation';
 
 export const VERDICTS: Record<Verdict, { label: string; cls: string; icon: string; meaning: string }> = {
   MARK_RECOGNIZED: { label: 'Marque reconnue', cls: 'ok', icon: '✔', meaning: 'La marque du propriétaire a été retrouvée dans l’extrait.' },
@@ -13,7 +14,7 @@ export default function VerdictCard({ r }: { r: InvestigationResult }) {
     <section className={`card verdict ${v.cls}`} aria-live="polite">
       <h2><span aria-hidden="true">{v.icon} </span>{v.label}</h2>
       <p>{v.meaning}</p>
-      <p>{r.reason}</p>
+      {r.reason && <p>{r.reason}</p>}
       {r.n !== undefined && (
         <dl>
           <dt>Cellules testées (n)</dt><dd>{r.n}</dd>
@@ -21,6 +22,22 @@ export default function VerdictCard({ r }: { r: InvestigationResult }) {
           <dt>p-valeur</dt><dd>{r.pValue}</dd>
           <dt>Seuil corrigé</dt><dd>{r.threshold}</dd>
         </dl>
+      )}
+      {r.copy && (
+        <dl>
+          <dt>Compte destinataire de la copie</dt><dd><code>{r.copy.recipientUserId}</code></dd>
+          <dt>Distribution</dt><dd><code>{r.copy.distributionId}</code></dd>
+          <dt>Signature du registre</dt><dd>{r.copy.signatureVerified ? 'vérifiée' : 'non vérifiée'}</dd>
+        </dl>
+      )}
+      {r.seal && (
+        <p>{sealText(r.seal.status)}{r.seal.consistent === false && ' — attention : le sceau est incohérent avec la base.'}</p>
+      )}
+      {r.limits && r.limits.length > 0 && (
+        <details>
+          <summary>Limites de cette analyse</summary>
+          <ul>{r.limits.map((l) => <li key={l}>{l}</li>)}</ul>
+        </details>
       )}
     </section>
   );

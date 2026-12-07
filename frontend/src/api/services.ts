@@ -1,5 +1,6 @@
 // Une seule couche d'accès : mocks si VITE_USE_MOCKS=true, vraies routes du recueil (§3) sinon.
 import { buildImportConfig } from '../lib/importConfig';
+import { parseInvestigation } from '../lib/investigation';
 import type { Account, AuditEvent, ColumnConfig, Dataset, Distribution, DistributionDetail, DownloadLink, InvestigationResult, MyCopy, Recipient, RecipientPlan } from './types';
 import { ApiError, api, apiBlob } from './client';
 import { MOCK_DATASETS, USE_MOCKS, USE_MOCK_AUTH } from '../mocks/data';
@@ -118,15 +119,19 @@ export const downloadCopy = async (copyId: string, token: string): Promise<Blob>
   ? new Blob(['COPIE SIMULÉE : aucune donnée réelle\n'], { type: 'text/csv' })
   : apiBlob(`/copies/${encodeURIComponent(copyId)}/download`, { 'X-Download-Token': token });
 
-export async function submitInvestigation(file: File): Promise<InvestigationResult> {
+/**
+ * POST /api/investigations/{datasetId}, corps text/csv (docs/contrat-enquete.md). Scope investigations:run, rôle ENQUETEUR.
+ * Le client n'envoie que l'extrait : toutes les valeurs du verdict viennent du serveur (SR-INT-10).
+ */
+export async function submitInvestigation(datasetId: string, file: File): Promise<InvestigationResult> {
   if (USE_MOCKS) {
     return ok({ id: 'inv-demo', verdict: 'INDETERMINATE', reason: 'Résultat simulé : extrait trop petit pour conclure.' } as InvestigationResult);
   }
-  const fd = new FormData();
-  fd.append('extract', file); // le client n'envoie que l'extrait (SR-INT-10)
-  return api('/investigations', { method: 'POST', body: fd });
+  const body = await api<unknown>(`/investigations/${encodeURIComponent(datasetId)}`, {
+    method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: file,
+  });
+  return parseInvestigation(body);
 }
-export const downloadReport = (id: string): Promise<Blob> => apiBlob(`/investigations/${id}/report`);
 
 export const listAccounts = (): Promise<Account[]> => USE_MOCKS
   ? ok([{ id: 'a1', email: 'proprietaire@demo.local', role: 'owner', active: true }, { id: 'a2', email: 'gestionnaire@demo.local', role: 'manager', active: false }] as Account[])

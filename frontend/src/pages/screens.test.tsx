@@ -60,8 +60,11 @@ describe('écrans', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /télécharger la copie/i })).toBeEnabled());
   });
 
-  it('investigation : lancer désactivé sans fichier', () => {
+  it('investigation : lancer désactivé sans fichier ni identifiant de jeu valide', async () => {
     renderAs('investigator', <Investigations />);
+    expect(screen.getByRole('button', { name: /lancer/i })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText(/identifiant du jeu/i), 'id01');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/UUID/);
     expect(screen.getByRole('button', { name: /lancer/i })).toBeDisabled();
   });
 
