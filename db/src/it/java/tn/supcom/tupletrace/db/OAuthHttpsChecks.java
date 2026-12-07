@@ -314,6 +314,13 @@ public final class OAuthHttpsChecks {
         } finally {
             sql("GRANT EXECUTE ON FUNCTION tt.rbac_permissions(uuid,uuid) TO tt_app");
         }
+        // Authentication stays healthy while the dataset query fails inside the resource.
+        try {
+            sql("REVOKE SELECT ON tt.dataset FROM tt_app");
+            assertDatasetRetryAfter(readBearer);
+        } finally {
+            sql("GRANT SELECT ON tt.dataset TO tt_app");
+        }
         assertDatasetStatus("GET","/datasets/"+UUID.randomUUID(),readBearer,404);
         assertDatasetStatus("GET","/datasets/not-a-uuid",readBearer,403);
         assertDatasetStatus("POST","/datasets",readBearer,403);
@@ -341,6 +348,27 @@ public final class OAuthHttpsChecks {
         var response=http.send(request,HttpResponse.BodyHandlers.ofString());
         assertEquals(expected,response.statusCode(),method+" "+path);
         assertEquals("no-store",response.headers().firstValue("Cache-Control").orElse(""));
+    }
+
+    private void assertDatasetRetryAfter(String bearer) throws Exception {
+        String acceptedOrigin = "https://client.example.invalid";
+        for (String origin : List.of(acceptedOrigin, "https://foreign.example.invalid")) {
+            var request = HttpRequest.newBuilder(URI.create(BASE + "/datasets")).timeout(Duration.ofSeconds(15))
+                    .header("Authorization", "Bearer " + bearer).header("Origin", origin).GET().build();
+            var response = http.send(request, HttpResponse.BodyHandlers.discarding());
+            assertEquals(503, response.statusCode());
+            assertTrue(Integer.parseInt(response.headers().firstValue("Retry-After").orElseThrow()) > 0);
+            if (origin.equals(acceptedOrigin)) {
+                assertEquals(origin, response.headers().firstValue("Access-Control-Allow-Origin").orElseThrow());
+                var exposed = String.join(",", response.headers().allValues("Access-Control-Expose-Headers"));
+                var names = Arrays.stream(exposed.split(",")).map(String::strip)
+                        .map(name -> name.toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
+                assertEquals(Set.of("x-correlation-id", "retry-after"), names);
+            } else {
+                assertTrue(response.headers().allValues("Access-Control-Allow-Origin").isEmpty());
+                assertTrue(response.headers().allValues("Access-Control-Expose-Headers").isEmpty());
+            }
+        }
     }
 
     private byte[] enrollOrdinaryMember() throws Exception {
@@ -1008,6 +1036,14 @@ public final class OAuthHttpsChecks {
         var cors = http.send(preflight,HttpResponse.BodyHandlers.discarding());
         assertEquals(204,cors.statusCode());
         assertEquals("https://client.example.invalid",cors.headers().firstValue("Access-Control-Allow-Origin").orElse(""));
+        var unauthenticated = HttpRequest.newBuilder(URI.create(BASE + "/auth/me"))
+                .header("Origin", "https://client.example.invalid").GET().build();
+        var unauthorized = http.send(unauthenticated, HttpResponse.BodyHandlers.ofString());
+        assertEquals(401, unauthorized.statusCode());
+        assertEquals("Bearer realm=\"TupleTrace\"", unauthorized.headers().firstValue("WWW-Authenticate").orElseThrow());
+        assertEquals("https://client.example.invalid",
+                unauthorized.headers().firstValue("Access-Control-Allow-Origin").orElseThrow());
+        AccountApiChecks.problem(unauthorized.body(), 401, unauthorized.headers());
         var legacy = HttpRequest.newBuilder(URI.create(BASE + "/auth/login?profile=isolated-development"))
                 .header("Content-Type","application/json").header("X-TT-Profile","isolated-development")
                 .POST(HttpRequest.BodyPublishers.ofString(Json.createObjectBuilder()
@@ -1073,6 +1109,16 @@ public final class OAuthHttpsChecks {
         String bearer = token.getString("access_token");
         assertTrue(bearer.startsWith("v4.public."));
         assertEquals(user.toString(),json(send("/auth/me",null,bearer,200)).getString("id"));
+        String allowedOrigin = "https://client.example.invalid";
+        var wrongScope = HttpRequest.newBuilder(URI.create(BASE + "/datasets"))
+                .header("Authorization", "Bearer " + bearer).header("Origin", allowedOrigin).GET().build();
+        var forbidden = http.send(wrongScope, HttpResponse.BodyHandlers.ofString());
+        assertEquals(403, forbidden.statusCode());
+        assertEquals("Bearer error=\"insufficient_scope\"",
+                forbidden.headers().firstValue("WWW-Authenticate").orElseThrow());
+        assertEquals(allowedOrigin, forbidden.headers().firstValue("Access-Control-Allow-Origin").orElseThrow());
+        assertEquals("no-store", forbidden.headers().firstValue("Cache-Control").orElseThrow());
+        AccountApiChecks.problem(forbidden.body(), 403, forbidden.headers());
         send("/datasets",Map.of(),bearer,403);
         send("/organizations/"+org,null,bearer,403);
         send("/auth/factor/revoke",Map.of(),bearer,403);
