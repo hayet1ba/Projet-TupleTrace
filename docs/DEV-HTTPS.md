@@ -74,6 +74,7 @@ Commandes `jboss-cli` (le serveur doit tourner ; vérifier d'abord le nom du lis
 /subsystem=elytron/key-store=ttDevKS:add(path=tuple-trace-dev.p12,relative-to=jboss.server.config.dir,type=PKCS12,credential-reference={clear-text="${env.TT_TLS_STORE_PASSWORD}"})
 /subsystem=elytron/key-manager=ttDevKM:add(key-store=ttDevKS,credential-reference={clear-text="${env.TT_TLS_STORE_PASSWORD}"})
 /subsystem=elytron/server-ssl-context=ttDevSSC:add(key-manager=ttDevKM,protocols=[TLSv1.3])
+/subsystem=elytron/server-ssl-context=ttDevSSC:write-attribute(name=cipher-suite-names,value="TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256")
 /subsystem=undertow/server=default-server/https-listener=https:write-attribute(name=ssl-context,value=ttDevSSC)
 reload
 ```
@@ -150,3 +151,13 @@ Le fichier `frontend/vite.config.https.ts` lit ces deux variables et refuse de d
 | Boucle de connexion | l'authorize et l'interaction ne sont pas sur le même hôte (cookie `__Host-`) |
 | Erreur CORS dans la console | `TT_OAUTH_CALLBACKS` ne contient pas l'origine exacte de la PWA, ou `api.domains` ne correspond pas (`ops/wildfly/dev.properties`) |
 | 400 sur `/api/oauth/*` | requête reçue en HTTP, ou proxy qui ne transmet pas le schéma HTTPS |
+
+## Dépannage WildFly local (constaté sur WildFly 42, Windows)
+
+- **`SSLHandshakeException: No appropriate protocol`** (le client voit `handshake_failure` ou `failed to receive handshake`) : un contexte SSL limité à `TLSv1.3`
+  sans `cipher-suite-names` n'offre aucune suite utilisable. Ajouter la ligne `write-attribute(name=cipher-suite-names, ...)` de la section 4, puis `reload`.
+- **`Cannot resolve expression '... ${csp.api.origin} ...'`** : `jboss-cli --properties` ne remplace pas les variables `${...}` placées dans une valeur
+  entre guillemets (cas de `frontend-security-headers.cli` et `http-limits.cli`). Exécuter une copie du script où les valeurs de `ops/wildfly/dev.properties`
+  sont déjà remplacées, **hors du dépôt** ; le script du dépôt reste inchangé. `default-host.cli` et `add-api.cli` s'exécutent sans cette étape.
+- **Ordre constaté** : PostgreSQL et migrations, clés, comptes de test, WildFly avec les variables `TT_*`, pilote JDBC, `datasource.cli`, `authentication.cli`,
+  TLS, puis `deploy-frontend.ps1`, `wildfly.ps1 -Action Deploy` et `-Action Configure`.
