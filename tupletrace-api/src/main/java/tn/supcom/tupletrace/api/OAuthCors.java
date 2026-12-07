@@ -48,7 +48,7 @@ public class OAuthCors implements Filter {
         res.setHeader("Vary", "Origin");
         if (!configuredClients().acceptsOrigin(origin)) return false;
         res.setHeader("Access-Control-Allow-Origin", origin);
-        res.setHeader("Access-Control-Expose-Headers", RequestCorrelation.HEADER);
+        res.setHeader("Access-Control-Expose-Headers", RequestCorrelation.HEADER + ", Retry-After");
         return true;
     }
 
