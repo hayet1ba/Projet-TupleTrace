@@ -298,6 +298,7 @@ public final class OAuthHttpsChecks {
         byte[] readSeed=read.enrollOwner(UUID.randomUUID());
         String readBearer=read.tokenFor("datasets:read",TotpFactor.code(readSeed,Instant.now().getEpochSecond()/30))
                 .getString("access_token");
+        send("/auth/me", null, readBearer, 403);
         assertDatasetStatus("GET","/datasets",readBearer,200); // GET list is implemented: an owner without datasets gets an empty list.
         // Keep exactly the same signed token while changing only PostgreSQL policy.
         String policy = "SELECT tt.rbac_set_permission('PROPRIETAIRE','datasets:read',?,?)";
@@ -1108,7 +1109,19 @@ public final class OAuthHttpsChecks {
         assertTrue(token.getInt("expires_in") > 0 && token.getInt("expires_in") <= 900);
         String bearer = token.getString("access_token");
         assertTrue(bearer.startsWith("v4.public."));
-        assertEquals(user.toString(),json(send("/auth/me",null,bearer,200)).getString("id"));
+        var ownerRoles = List.of("PROPRIETAIRE");
+        var ownerPermissions = List.of("datasets:import", "datasets:protect", "datasets:read", "distributions:validate");
+        AccountApiChecks.assertProfile(send("/auth/me", null, bearer, 200), user, org, ownerRoles, ownerPermissions);
+        assertTrue(db.getAutoCommit(), "The policy change must be committed before the next HTTP request");
+        String policy = "SELECT tt.rbac_set_permission('PROPRIETAIRE','datasets:read',?,?)";
+        try {
+            sql(policy, false, UUID.randomUUID());
+            AccountApiChecks.assertProfile(send("/auth/me", null, bearer, 200), user, org, ownerRoles,
+                    List.of("datasets:import", "datasets:protect", "distributions:validate"));
+        } finally {
+            sql(policy, true, UUID.randomUUID());
+        }
+        AccountApiChecks.assertProfile(send("/auth/me", null, bearer, 200), user, org, ownerRoles, ownerPermissions);
         String allowedOrigin = "https://client.example.invalid";
         var wrongScope = HttpRequest.newBuilder(URI.create(BASE + "/datasets"))
                 .header("Authorization", "Bearer " + bearer).header("Origin", allowedOrigin).GET().build();
