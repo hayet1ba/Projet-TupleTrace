@@ -39,7 +39,12 @@ public class SessionResource {
         if (member == null) return status(401);
         var roles = member.groups().stream().filter(group -> !group.equals("AUTHENTICATED_ACCOUNT")
                 && !group.startsWith(AuthorizationService.PREFIX)).sorted().toList();
-        return Response.ok(Map.of("id", member.user(), "org", member.organization(), "roles", roles))
+        var permissions = member.groups().stream()
+                .filter(group -> group.startsWith(AuthorizationService.PREFIX))
+                .map(group -> group.substring(AuthorizationService.PREFIX.length()))
+                .distinct().sorted().toList();
+        return Response.ok(Map.of("id", member.user(), "org", member.organization(), "roles", roles,
+                "permissions", permissions))
                 .header("Cache-Control", "no-store").build();
     }
 
