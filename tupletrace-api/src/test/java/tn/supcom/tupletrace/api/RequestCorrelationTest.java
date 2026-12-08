@@ -165,6 +165,7 @@ class RequestCorrelationTest {
     @Test void anonymousRejectionPreservesChallengeAndIgnoresExternalIds() {
         var headers = new HashMap<String, String>();
         var statuses = new ArrayList<Integer>();
+        var committedHeaders = new ArrayList<Map<String, String>>();
         var response = stub(HttpServletResponse.class, (p, method, args) -> {
             switch (method.getName()) {
                 case "setHeader" -> headers.put((String) args[0], (String) args[1]);
@@ -172,6 +173,7 @@ class RequestCorrelationTest {
                 case "getWriter" -> { return new java.io.PrintWriter(java.io.Writer.nullWriter()); }
                 case "setContentType" -> headers.put("Content-Type",(String) args[0]);
                 case "setStatus" -> statuses.add((Integer) args[0]);
+                case "flushBuffer" -> committedHeaders.add(Map.copyOf(headers));
                 default -> throw new AssertionError(method);
             }
             return null;
@@ -194,6 +196,7 @@ class RequestCorrelationTest {
         assertEquals(List.of(UUID.fromString(id)), denials);
         assertNotEquals(external, id);
         assertEquals(List.of(401), statuses);
+        assertEquals(List.of(headers), committedHeaders);
         assertEquals("no-store", headers.get("Cache-Control"));
         assertEquals("Bearer realm=\"TupleTrace\"", headers.get("WWW-Authenticate"));
     }

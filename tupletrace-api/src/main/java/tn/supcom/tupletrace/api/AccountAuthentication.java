@@ -63,8 +63,8 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
                         try (var db = database.getConnection()) {
                             AuditTrail.append(db,token,AuditTrail.Event.IAM_AUTHORIZATION_DENIED,null,RequestCorrelation.current(request));
                         }
-                        securityProblem(response, 403);
                         if (!scopeAccepted) response.setHeader("WWW-Authenticate", "Bearer error=\"insufficient_scope\"");
+                        securityProblem(response, 403);
                         return AuthenticationStatus.SEND_FAILURE;
                     }
                 }
@@ -83,6 +83,8 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
         try {
             var id = java.util.UUID.fromString(response.getHeader(RequestCorrelation.HEADER));
             ProblemResponses.writeServlet(response, status, id);
+            // Commit the body before returning SEND_FAILURE to the container.
+            response.flushBuffer();
         } catch (IOException unavailable) {
             // The client disconnected. Preserve the original security decision.
         }
@@ -170,8 +172,8 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
             response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
             return AuthenticationStatus.SEND_FAILURE;
         }
-        securityProblem(response, 401);
         response.setHeader("WWW-Authenticate", "Bearer realm=\"TupleTrace\"");
+        securityProblem(response, 401);
         return AuthenticationStatus.SEND_FAILURE;
     }
 }
