@@ -846,7 +846,8 @@ public final class OAuthHttpsChecks {
      * SR-AUZ-04 par HTTPS, pendant un calcul réel : une autre connexion verrouille tt.rbac_role_permission ;
      * l'enquête admise fait tout son calcul et s'arrête sur la revérification finale (tt.rbac_allowed). La
      * connexion bloquante révoque alors, puis valide. 1) Permission retirée : 403. 2) Session révoquée : 401.
-     * Dans les deux cas, aucun rapport, ACCESS_DENIED audité et aucun INVESTIGATION_COMPLETED.
+     * Dans les deux cas, aucun rapport, ACCESS_DENIED audité et aucun INVESTIGATION_COMPLETED. Un 403 porte en
+     * plus IAM_AUTHORIZATION_DENIED, écrit par le filtre IamAudit de l'IAM pour toute réponse 403.
      */
     private void revokedDuringComputation(UUID dataset, OAuthHttpsChecks investigator, String bearer, String extract)
             throws Exception {
@@ -861,7 +862,8 @@ public final class OAuthHttpsChecks {
             });
             assertEquals(403, revoked.statusCode(), "permission retirée pendant le calcul");
             assertAudit(revoked, "ACCESS_DENIED", investigator.user);
-            assertEquals(1, auditCountFor(revoked), "aucun INVESTIGATION_COMPLETED");
+            assertAudit(revoked, "IAM_AUTHORIZATION_DENIED", investigator.user);
+            assertEquals(0, auditCountFor(revoked, "INVESTIGATION_COMPLETED"), "aucune enquête terminée");
         } finally {
             sql(policy, true, UUID.randomUUID());
         }
@@ -874,7 +876,7 @@ public final class OAuthHttpsChecks {
         });
         assertEquals(401, expired.statusCode(), "session révoquée pendant le calcul");
         assertAudit(expired, "ACCESS_DENIED", investigator.user);
-        assertEquals(1, auditCountFor(expired), "aucun INVESTIGATION_COMPLETED");
+        assertEquals(0, auditCountFor(expired, "INVESTIGATION_COMPLETED"), "aucune enquête terminée");
         assertEquals(401, investigationRequest("/investigations/" + dataset, bearer, "text/csv", extract).statusCode(),
                 "le jeton de la session révoquée est refusé dès l'entrée");
     }
@@ -936,6 +938,16 @@ public final class OAuthHttpsChecks {
                 .header("Authorization", "Bearer " + bearer).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
         return http.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** Événements d'audit de ce type portant la corrélation de cette réponse. */
+    private int auditCountFor(HttpResponse<String> response, String event) throws SQLException {
+        try (var query = db.prepareStatement(
+                "SELECT count(*) FROM tt.audit_event WHERE correlation_id=? AND event_type=?")) {
+            query.setObject(1, UUID.fromString(response.headers().firstValue("X-Correlation-ID").orElseThrow()));
+            query.setString(2, event);
+            try (var rows = query.executeQuery()) { assertTrue(rows.next()); return rows.getInt(1); }
+        }
     }
 
     /** Événements d'audit portant la corrélation de cette réponse. */

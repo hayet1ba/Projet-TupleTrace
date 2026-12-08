@@ -140,7 +140,7 @@ SR-AUZ-04 : « un job dont l'autorisation a été révoquée ou a expiré avant 
 
 | Retiré ou expiré pendant le calcul | Réponse | Audit | Rapport |
 | --- | --- | --- | --- |
-| Rôle ou permission | 403 | `ACCESS_DENIED` | aucun |
+| Rôle ou permission | 403 | `ACCESS_DENIED` (cible : le jeu), plus `IAM_AUTHORIZATION_DENIED` écrit par le filtre `IamAudit` pour tout 403 | aucun |
 | Jeton expiré, jeton révoqué, session révoquée | 401 | `ACCESS_DENIED` | aucun |
 | Vérification impossible (base, clé illisible) | 503 | — | aucun |
 
