@@ -41,8 +41,10 @@ import java.util.UUID;
  * introuvable (404). Transactions gérées par le bean : le service ouvre deux transactions courtes (lecture,
  * puis audit) et fait le travail lourd entre les deux, hors transaction.
  *
- * <p>Tant que l'IAM n'émet pas le scope {@code investigations:run}, aucun jeton ne peut l'obtenir : la route
- * reste fermée (403).
+ * <p>Remise du rapport (SR-AUZ-04) : le service revérifie dans sa transaction finale le rôle et la permission
+ * ({@code tt.rbac_allowed}), puis le jeton présenté avec {@link AccessTokens#verify} de l'IAM, la même
+ * vérification qu'à l'entrée : expiration, clé de signature, jeton et session non révoqués. Un jeton devenu
+ * invalide pendant le calcul : 401, aucun rapport, {@code ACCESS_DENIED} audité.
  */
 @Stateless
 @TransactionManagement(TransactionManagementType.BEAN)
@@ -59,6 +61,7 @@ public class InvestigationResource {
     @Resource(lookup = "java:/jdbc/TupleTraceDS") DataSource database;
     @Inject InvestigationLimiter limiter;
     @Inject InvestigationEnvironment environment;
+    @Inject AccessTokens tokens;
 
     @POST
     @Path("{datasetId}")
@@ -69,6 +72,10 @@ public class InvestigationResource {
         var who = (AccessTokens.Identity) request.getAttribute(AccessTokens.Identity.class.getName());
         if (!mayUse(who) || !request.isUserInRole(PERMISSION)) {
             return refusal(403);
+        }
+        var bearer = bearer(request.getHeader(HttpHeaders.AUTHORIZATION));
+        if (bearer.isEmpty()) {
+            return refusal(401);
         }
         if (request.getQueryString() != null) {
             return refusal(400);
@@ -81,7 +88,7 @@ public class InvestigationResource {
         try {
             var service = InvestigationService.create(new InvestigationAuditTrail(), limiter, environment);
             var signed = service.investigate(new JtaBusinessTransactions(transaction, database), who, correlation,
-                    dataset.get(), contentType, body);
+                    dataset.get(), contentType, body, db -> stillValid(tokens, db, bearer.get(), who));
             return Response.ok().header("Cache-Control", "no-store").type(MediaType.APPLICATION_JSON_TYPE)
                     .entity(JsonText.write(signed.toJson())).build();
         } catch (InvestigationException refused) {
@@ -96,6 +103,29 @@ public class InvestigationResource {
     /** Défense en profondeur : identité complète posée par AccountAuthentication, et le scope de la route. */
     static boolean mayUse(AccessTokens.Identity who) {
         return who != null && who.organization() != null && who.subject() != null && SCOPE.equals(who.oauthScope());
+    }
+
+    /** Le jeton du schéma Bearer (déjà admis par l'IAM), ou vide. */
+    static Optional<String> bearer(String header) {
+        if (header == null || header.length() <= 7 || !header.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            return Optional.empty();
+        }
+        return Optional.of(header.substring(7));
+    }
+
+    /**
+     * Le même jeton, revérifié par l'IAM sur la connexion de la transaction finale : faux s'il est devenu invalide
+     * (expiré, révoqué, session révoquée : {@code IllegalArgumentException}, comme à l'entrée) ou s'il désigne un
+     * autre jeton que celui de la requête. Une panne (base, clé illisible) remonte : 503.
+     */
+    static boolean stillValid(AccessTokens tokens, java.sql.Connection db, String bearer, AccessTokens.Identity who)
+            throws Exception {
+        try {
+            var current = tokens.verify(db, bearer);
+            return current.tokenId().equals(who.tokenId()) && current.subject().equals(who.subject());
+        } catch (IllegalArgumentException invalidToken) {
+            return false;
+        }
     }
 
     /** UUID sous forme canonique (minuscules, avec tirets) ; sinon vide, soit 404. */

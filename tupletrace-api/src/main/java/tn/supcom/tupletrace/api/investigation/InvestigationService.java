@@ -98,8 +98,30 @@ public final class InvestigationService {
                 new InvestigationLimiter(), () -> resources, Clock.systemUTC());
     }
 
+    /**
+     * Revérifie, au moment de la remise et sur la connexion de la transaction finale, que le jeton présenté est
+     * toujours valable : non expiré, clé de signature utilisable, jeton non révoqué, session non révoquée
+     * (SR-AUZ-04). En production, {@code AccessTokens.verify} de l'IAM, la même vérification qu'à l'entrée.
+     */
+    @FunctionalInterface
+    public interface Credentials {
+        /** {@code false} si le jeton n'est plus valable ; une exception si la vérification est impossible (503). */
+        boolean stillValid(java.sql.Connection db) throws Exception;
+    }
+
+    /**
+     * Enquête sans revérification du jeton à la remise (seuls le rôle et la permission sont revérifiés) : pour
+     * les tests et les outils qui n'ont pas de jeton. La ressource REST utilise toujours la variante avec
+     * {@link Credentials}.
+     */
     public SignedReport investigate(BusinessTransactions transactions, AccessTokens.Identity who, UUID correlation,
                                     UUID datasetId, String contentType, InputStream body) {
+        return investigate(transactions, who, correlation, datasetId, contentType, body, db -> true);
+    }
+
+    public SignedReport investigate(BusinessTransactions transactions, AccessTokens.Identity who, UUID correlation,
+                                    UUID datasetId, String contentType, InputStream body, Credentials credentials) {
+        Objects.requireNonNull(credentials, "vérification du jeton");
         Objects.requireNonNull(who, "identité");
         Objects.requireNonNull(who.organization(), "organisation");
         Objects.requireNonNull(who.subject(), "acteur");
@@ -122,7 +144,8 @@ public final class InvestigationService {
                 throw new InvestigationException(Reason.UNAVAILABLE, "stockage de l'extrait impossible", unavailable);
             }
             try {
-                return analyse(transactions, who, correlation, datasetId, investigationId, prepared, available, spool);
+                return analyse(transactions, who, correlation, datasetId, investigationId, prepared, available, spool,
+                        credentials);
             } finally {
                 try {
                     spool.close();
@@ -167,7 +190,7 @@ public final class InvestigationService {
 
     private SignedReport analyse(BusinessTransactions transactions, AccessTokens.Identity who, UUID correlation,
                                  UUID datasetId, UUID investigationId, Prepared prepared,
-                                 InvestigationResources available, ExtractSpool spool) {
+                                 InvestigationResources available, ExtractSpool spool, Credentials credentials) {
         try {
             int comparisons = prepared.candidates().size();
             var detections = new ArrayList<Detection>();
@@ -195,20 +218,27 @@ public final class InvestigationService {
             byte[] bytes = JsonText.write(report).getBytes(StandardCharsets.UTF_8);
             var signer = available.reportSigner(prepared.reportKey());
             byte[] signature = signer.sign(bytes);
-            // Remise : la permission est revérifiée et verrouillée dans la transaction qui écrit l'audit.
-            boolean delivered = run(transactions, "audit d'une enquête", db -> {
+            // Remise (SR-AUZ-04) : tout est revérifié dans la transaction qui écrit l'audit, juste avant le commit.
+            // 1. rôle et permission, verrouillés avec le compte (une révocation de session concurrente attend) ;
+            // 2. le jeton lui-même : expiration, clé, révocation du jeton et de la session ;
+            // 3. seulement alors l'audit de l'enquête terminée.
+            Reason refused = run(transactions, "audit d'une enquête", db -> {
                 if (!store.investigationAllowed(db, who.subject(), who.organization())) {
-                    return false;
+                    return Reason.FORBIDDEN;
+                }
+                if (!credentials.stillValid(db)) {
+                    return Reason.UNAUTHORIZED;
                 }
                 audit.record(db, who, InvestigationAudit.Outcome.COMPLETED, datasetId, correlation);
-                return true;
+                return null;
             });
-            if (!delivered) {
+            if (refused != null) {
                 run(transactions, "audit d'un refus d'enquête", db -> {
                     audit.record(db, who, InvestigationAudit.Outcome.DENIED, datasetId, correlation);
                     return null;
                 });
-                throw new InvestigationException(Reason.FORBIDDEN, "permission retirée pendant l'enquête");
+                throw new InvestigationException(refused, refused == Reason.FORBIDDEN
+                        ? "permission retirée pendant l'enquête" : "jeton ou session expiré ou révoqué pendant l'enquête");
             }
             LOG.log(System.Logger.Level.INFO, "Enquête {0} sur le jeu {1} : {2}", investigationId, datasetId,
                     outcome.conclusion());

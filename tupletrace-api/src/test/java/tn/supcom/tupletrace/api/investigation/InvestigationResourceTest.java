@@ -82,6 +82,16 @@ class InvestigationResourceTest {
         }
     }
 
+    /** Le jeton revérifié à la remise est celui de l'en-tête Bearer déjà admis par l'IAM. */
+    @Test
+    void theBearerTokenIsReadFromTheAuthorizationHeader() {
+        assertEquals("abc.def", InvestigationResource.bearer("Bearer abc.def").orElseThrow());
+        assertEquals("abc.def", InvestigationResource.bearer("bearer abc.def").orElseThrow());
+        for (var header : new String[] {null, "", "Bearer ", "Basic abc", "Bearerabc"}) {
+            assertTrue(InvestigationResource.bearer(header).isEmpty(), String.valueOf(header));
+        }
+    }
+
     /** Rôle statutaire ET permission dynamique, comme pour les distributions (RBAC V18 à V20). */
     @Test
     void theRouteAlsoRequiresTheDynamicPermission() {

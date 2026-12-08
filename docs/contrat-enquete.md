@@ -127,13 +127,24 @@ Les valeurs `n`, `k`, p-valeur et seuils viennent **toujours** du serveur (SR-IN
 - **Identification** : vote par bit, test binomial par candidat au seuil α/N avec α = 10⁻³ (Bonferroni entre les N ≤ 30 copies), m ≥ 16 positions décidées, part de votes contraires ≤ 0,15 (au-delà : mélange de copies). Voir [qim-empreinte.md](qim-empreinte.md).
 - **Traçabilité** : les candidats sont lus dans le **registre signé** (entrées `COPY_ISSUED` de la version protégée), pas seulement dans la table des copies ; la signature Ed25519 de l'entrée identifiée est revérifiée avec le certificat REGISTRY avant toute attribution.
 
-## Autorisation et remise du rapport
+## Autorisation et remise du rapport (SR-AUZ-04)
+
+SR-AUZ-04 : « un job dont l'autorisation a été révoquée ou a expiré avant le commit ne publie rien ». Le calcul peut durer : tout est donc revérifié à la remise, dans la transaction qui écrit l'audit, juste avant le commit.
 
 1. **Entrée (IAM, V20)** : jeton portant le scope `investigations:run`, délivré seulement à un `ENQUETEUR` qui a la permission ; route admise par `AccountAuthentication`, `AuthorizationService` et `web.xml`.
 2. **Ressource** : `@RolesAllowed("ENQUETEUR")`, puis scope et permission `perm:investigations:run` revérifiés.
-3. **Remise** : le calcul peut durer. Dans la transaction qui écrit l'audit, `tt.rbac_allowed(enquêteur, organisation, 'investigations:run')` revérifie le rôle et la permission, et **verrouille** la liaison jusqu'au commit.
-    - Retirés entre-temps : `ACCESS_DENIED` est audité dans une transaction séparée, la réponse est 403, et aucun rapport n'est rendu.
-    - Une révocation concurrente attend le commit, puis s'applique aux enquêtes suivantes.
+3. **Remise**, dans la transaction finale, dans cet ordre :
+    1. `tt.rbac_allowed(enquêteur, organisation, 'investigations:run')` revérifie compte, organisation, rôle et permission, et **verrouille** ces lignes jusqu'au commit (une révocation de permission ou de session concurrente attend) ;
+    2. le **jeton présenté** est revérifié par `AccessTokens.verify` de l'IAM, la même vérification qu'à l'entrée : expiration, clé de signature utilisable, jeton non révoqué, session non révoquée ; ce doit être le même jeton ;
+    3. seulement alors, `INVESTIGATION_COMPLETED`.
+
+| Retiré ou expiré pendant le calcul | Réponse | Audit | Rapport |
+| --- | --- | --- | --- |
+| Rôle ou permission | 403 | `ACCESS_DENIED` (cible : le jeu), plus `IAM_AUTHORIZATION_DENIED` écrit par le filtre `IamAudit` pour tout 403 | aucun |
+| Jeton expiré, jeton révoqué, session révoquée | 401 | `ACCESS_DENIED` | aucun |
+| Vérification impossible (base, clé illisible) | 503 | — | aucun |
+
+Limite : un jeton révoqué seul, par un ajout dans `tt.revoked_access_token`, ne peut pas être verrouillé. Une révocation validée dans les quelques millisecondes entre cette lecture et le commit s'applique aux requêtes suivantes. La révocation de session et celle de la permission, elles, attendent le commit grâce au verrou.
 
 ## Qualification
 
@@ -143,3 +154,5 @@ Les valeurs `n`, `k`, p-valeur et seuils viennent **toujours** du serveur (SR-IN
 | PostgreSQL | `DistributionValidationIT` | Copie qui fuit, retrouvée par le registre signé ; signature du rapport vérifiée avec le certificat REPORT ; `INVESTIGATION_COMPLETED` ; refus par `tt.rbac_allowed` (`ACCESS_DENIED`) ; 404 pour une autre organisation |
 | HTTPS (WildFly de la CI) | `OAuthHttpsChecks` (passage normal) | 401, CORS, scope refusé à un non-enquêteur, 404 sans audit, 415, 400, 403, permission ou rôle retirés avec le même jeton (403 audité) |
 | HTTPS de bout en bout | `OAuthHttpsChecks --investigation-flow` | Import, protection, destinataire, distribution, validation, téléchargement, enquête : copie et destinataire retrouvés, rapport vérifié avec le certificat, audit, autre organisation en 404 |
+| HTTPS, révocation pendant un calcul réel | `OAuthHttpsChecks --investigation-flow` | Enquête arrêtée sur la revérification finale par un verrou PostgreSQL, puis permission retirée (403) ou session révoquée (401) : aucun rapport, `ACCESS_DENIED`, aucun `INVESTIGATION_COMPLETED` |
+| Unitaire, expiration | `InvestigationServiceTest` | Jeton devenu invalide à la remise (cas de l'expiration, qu'on ne peut pas attendre 15 minutes en CI) : 401, aucun rapport |

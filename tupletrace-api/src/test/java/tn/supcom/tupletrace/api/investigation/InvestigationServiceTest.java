@@ -295,6 +295,53 @@ class InvestigationServiceTest {
         assertNoFileLeft();
     }
 
+    /**
+     * SR-AUZ-04 : le jeton a expiré, ou le jeton ou la session ont été révoqués pendant le calcul. La remise le
+     * revérifie : 401, aucun rapport, ACCESS_DENIED audité, extrait supprimé.
+     */
+    @Test
+    void aTokenThatBecameInvalidDuringTheComputationBlocksTheReport() {
+        var refused = assertThrows(InvestigationException.class, () -> service().investigate(new Transactions(), who(),
+                UUID.randomUUID(), dataset, "text/csv", new ByteArrayInputStream(copies.get(1)), db -> false));
+        assertEquals(Reason.UNAUTHORIZED, refused.reason());
+        assertEquals(401, refused.reason().status());
+        assertEquals(0, audits.get());
+        assertEquals(1, denials.get());
+        assertNoFileLeft();
+    }
+
+    /** La permission est revérifiée avant le jeton : une permission retirée donne 403 même si le jeton a expiré. */
+    @Test
+    void thePermissionIsCheckedBeforeTheToken() {
+        store.permissionRevoked = true;
+        assertEquals(Reason.FORBIDDEN, assertThrows(InvestigationException.class, () -> service().investigate(
+                new Transactions(), who(), UUID.randomUUID(), dataset, "text/csv",
+                new ByteArrayInputStream(copies.get(1)), db -> false)).reason());
+        assertEquals(1, denials.get());
+    }
+
+    /** Vérification du jeton impossible (base, clé) : 503, aucun rapport, rien d'audité comme terminé. */
+    @Test
+    void anUnverifiableTokenFailsClosed() {
+        assertEquals(Reason.UNAVAILABLE, assertThrows(InvestigationException.class, () -> service().investigate(
+                new Transactions(), who(), UUID.randomUUID(), dataset, "text/csv",
+                new ByteArrayInputStream(copies.get(1)), db -> {
+                    throw new SQLException("base indisponible", "08006");
+                })).reason());
+        assertEquals(0, audits.get());
+        assertNoFileLeft();
+    }
+
+    /** Jeton toujours valable : le rapport est remis et l'enquête auditée. */
+    @Test
+    void aStillValidTokenDeliversTheReport() {
+        var signed = service().investigate(new Transactions(), who(), UUID.randomUUID(), dataset, "text/csv",
+                new ByteArrayInputStream(copies.get(1)), db -> true);
+        assertEquals("COPY_IDENTIFIED", signed.report().get("conclusion"));
+        assertEquals(1, audits.get());
+        assertEquals(0, denials.get());
+    }
+
     @Test
     void oneInvestigationAtATimePerInvestigator() {
         var limiter = new InvestigationLimiter(2);
