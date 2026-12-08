@@ -831,6 +831,8 @@ public final class OAuthHttpsChecks {
         assertTrue(verifier.verify(Base64.getDecoder().decode(body.getJsonObject("signature").getString("value"))),
                 "rapport signé par la clé REPORT");
 
+        revokedDuringComputation(dataset, investigator, investigate, leak.toString());
+
         var outsider = new OAuthHttpsChecks(db, http);
         byte[] outsiderSeed = outsider.enrollWithTotp(UUID.randomUUID(), "ENQUETEUR");
         String outsiderBearer = outsider.distributionBearer("investigations:run", totp(outsiderSeed));
@@ -838,6 +840,85 @@ public final class OAuthHttpsChecks {
                 leak.toString());
         assertEquals(404, hidden.statusCode(), "jeu d'une autre organisation");
         assertEquals(0, auditCountFor(hidden));
+    }
+
+    /**
+     * SR-AUZ-04 par HTTPS, pendant un calcul réel : une autre connexion verrouille tt.rbac_role_permission ;
+     * l'enquête admise fait tout son calcul et s'arrête sur la revérification finale (tt.rbac_allowed). La
+     * connexion bloquante révoque alors, puis valide. 1) Permission retirée : 403. 2) Session révoquée : 401.
+     * Dans les deux cas, aucun rapport, ACCESS_DENIED audité et aucun INVESTIGATION_COMPLETED.
+     */
+    private void revokedDuringComputation(UUID dataset, OAuthHttpsChecks investigator, String bearer, String extract)
+            throws Exception {
+        String policy = "SELECT tt.rbac_set_permission('ENQUETEUR','investigations:run',?,?)";
+        try {
+            var revoked = whileFinalCheckIsBlocked(dataset, bearer, extract, blocker -> {
+                try (var q = blocker.prepareStatement(policy)) {
+                    q.setBoolean(1, false);
+                    q.setObject(2, UUID.randomUUID());
+                    q.execute();
+                }
+            });
+            assertEquals(403, revoked.statusCode(), "permission retirée pendant le calcul");
+            assertAudit(revoked, "ACCESS_DENIED", investigator.user);
+            assertEquals(1, auditCountFor(revoked), "aucun INVESTIGATION_COMPLETED");
+        } finally {
+            sql(policy, true, UUID.randomUUID());
+        }
+
+        var expired = whileFinalCheckIsBlocked(dataset, bearer, extract, blocker -> {
+            try (var q = blocker.prepareStatement("UPDATE tt.app_user SET sessions_revoked_at=clock_timestamp() WHERE id=?")) {
+                q.setObject(1, investigator.user);
+                assertEquals(1, q.executeUpdate());
+            }
+        });
+        assertEquals(401, expired.statusCode(), "session révoquée pendant le calcul");
+        assertAudit(expired, "ACCESS_DENIED", investigator.user);
+        assertEquals(1, auditCountFor(expired), "aucun INVESTIGATION_COMPLETED");
+        assertEquals(401, investigationRequest("/investigations/" + dataset, bearer, "text/csv", extract).statusCode(),
+                "le jeton de la session révoquée est refusé dès l'entrée");
+    }
+
+    @FunctionalInterface
+    private interface Revocation { void apply(Connection blocker) throws SQLException; }
+
+    /** Lance l'enquête, attend qu'elle soit bloquée sur la revérification finale, applique la révocation, valide. */
+    private HttpResponse<String> whileFinalCheckIsBlocked(UUID dataset, String bearer, String extract,
+                                                         Revocation revocation) throws Exception {
+        try (var blocker = DriverManager.getConnection(System.getenv("TT_JDBC_URL"), "tt_migrator",
+                System.getenv("TT_MIGRATION_PASSWORD"))) {
+            blocker.setAutoCommit(false);
+            int blockerPid;
+            try (var query = blocker.createStatement(); var rows = query.executeQuery("SELECT pg_backend_pid()")) {
+                assertTrue(rows.next()); blockerPid = rows.getInt(1);
+            }
+            try (var lock = blocker.createStatement()) {
+                lock.execute("LOCK TABLE tt.rbac_role_permission IN EXCLUSIVE MODE");
+            }
+            java.util.concurrent.CompletableFuture<HttpResponse<String>> pending;
+            try {
+                pending = http.sendAsync(HttpRequest.newBuilder(URI.create(BASE + "/investigations/" + dataset))
+                        .timeout(Duration.ofSeconds(120)).header("Authorization", "Bearer " + bearer)
+                        .header("Content-Type", "text/csv").POST(HttpRequest.BodyPublishers.ofString(extract)).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                await(() -> {
+                    try (var query = db.prepareStatement("SELECT EXISTS (SELECT FROM pg_stat_activity "
+                            + "WHERE pid <> ? AND ? = ANY(pg_blocking_pids(pid)))")) {
+                        query.setInt(1, blockerPid); query.setInt(2, blockerPid);
+                        try (var rows = query.executeQuery()) { rows.next(); return rows.getBoolean(1); }
+                    }
+                }, Duration.ofSeconds(90), "enquête arrêtée sur la revérification finale");
+                revocation.apply(blocker);
+                blocker.commit();
+            } catch (Exception failure) {
+                blocker.rollback();
+                throw failure;
+            }
+            var response = pending.get(120, TimeUnit.SECONDS);
+            assertEquals("no-store", response.headers().firstValue("Cache-Control").orElse(""));
+            assertFalse(response.body().contains("signedReport"), "aucun rapport remis");
+            return response;
+        }
     }
 
     private HttpResponse<String> investigationRequest(String path, String bearer, String contentType, String body)
