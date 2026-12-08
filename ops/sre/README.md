@@ -3,17 +3,19 @@
 ## Santé, TLS et contrats réseau
 
 Exécuter `python ops/sre/health.py <nom-dans-le-SAN> --port 8443 --ca <CA.pem>`.
-La sonde vérifie l'autorité et le nom d'hôte, impose séparément TLS 1.2 et 1.3,
+La sonde vérifie l'autorité et le nom d'hôte, impose TLS 1.3,
 et produit des événements JSON sans corps HTTP. En production TLS 1.3 est
 l'exigence pour le transfert des données. Côté base, contrôler séparément
 `pg_isready` et la connexion au pool JTA via la tâche Pool. Les résultats de
 liveness et de connexion au pool répondent à des questions distinctes.
 
-Sur le serveur dédié, appliquer `ops/wildfly/tls-local.cli` via la CLI de
+Configurer le contexte Elytron et son certificat avant `wildfly.ps1 -Action Configure`.
+Cette action applique la politique TupleTrace après les scripts du cours et avant le rechargement final.
+Pour une intervention CLI sur le serveur dédié, appliquer `ops/wildfly/tls-local.cli` via la CLI de
 gestion locale, puis recharger WildFly. Le script fixe `protocols` et
 `cipher-suite-names` sur `TupleTraceTLSSSC`. WildFly exige les suites
 nommées pour activer TLS 1.3. Vérifier le contexte sur le listener HTTPS et
-confirmer les deux négociations avec la sonde. L'opérateur définit les
+confirmer TLS 1.3 avec la sonde. Vérifier séparément le refus de TLS 1.0, 1.1 et 1.2. L'opérateur définit les
 domaines avec Hayet avant toute modification de virtual-host. Joindre les noms
 exacts au certificat utilisé. Décliner les ressources du modèle
 `/subsystem=undertow/server=default-server/host=<nom>` avec des alias explicites,

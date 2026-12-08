@@ -3,7 +3,6 @@ package tn.supcom.tupletrace.api;
 import tn.supcom.tupletrace.security.AccessTokens;
 
 import java.util.Set;
-import java.util.UUID;
 import java.util.regex.Pattern;
 
 /** HTTP and OAuth authorization. Object ownership and four eyes remain business rules. */
@@ -15,17 +14,20 @@ enum DistributionAccess {
 
     static final String VALIDATE_SEGMENT = "/validate";
     private static final String UUID_SEGMENT = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
+    private static final Pattern RECIPIENT = Pattern.compile("/api/recipients/" + UUID_SEGMENT);
+    private static final Pattern RECIPIENT_REVOCATION = Pattern.compile("/api/recipients/" + UUID_SEGMENT + "/revoke");
     private static final Pattern DISTRIBUTION = Pattern.compile("/api/distributions/" + UUID_SEGMENT);
     private static final Pattern DOWNLOAD_LINK = Pattern.compile("/api/copies/" + UUID_SEGMENT + "/links");
     private static final Pattern DOWNLOAD_COPY = Pattern.compile("/api/copies/" + UUID_SEGMENT + "/download");
-    private static final Set<DistributionAccess> READ_DISTRIBUTIONS = Set.of(PREPARE, VALIDATE);
+    private static final Set<DistributionAccess> READ_OR_CANCEL = Set.of(PREPARE, VALIDATE);
 
     final String scope;
-    private final String role;
 
-    DistributionAccess(String scope, String role) {
+    final String statutoryRole;
+
+    DistributionAccess(String scope, String statutoryRole) {
         this.scope = scope;
-        this.role = role;
+        this.statutoryRole = statutoryRole;
     }
 
     static boolean namespace(String path) {
@@ -39,17 +41,17 @@ enum DistributionAccess {
 
     static Set<DistributionAccess> options(String method, String path) {
         if ("GET".equals(method)) {
-            if ("/api/recipients".equals(path)) return Set.of(RECIPIENTS);
-            if ("/api/distributions".equals(path) || DISTRIBUTION.matcher(path).matches()) return READ_DISTRIBUTIONS;
+            if ("/api/recipients".equals(path) || RECIPIENT.matcher(path).matches()) return Set.of(RECIPIENTS);
+            if ("/api/distributions".equals(path) || DISTRIBUTION.matcher(path).matches()) return READ_OR_CANCEL;
             if ("/api/copies".equals(path) || downloadRequest(method, path)) return Set.of(DOWNLOAD);
         }
         if ("POST".equals(method)) {
-            if ("/api/recipients".equals(path)) return Set.of(RECIPIENTS);
+            if ("/api/recipients".equals(path) || RECIPIENT_REVOCATION.matcher(path).matches()) return Set.of(RECIPIENTS);
             if ("/api/distributions".equals(path)) return Set.of(PREPARE);
+            if (distributionAction(path, "/cancel")) return READ_OR_CANCEL;
             if (distributionAction(path, VALIDATE_SEGMENT) || distributionAction(path, "/revoke")) return Set.of(VALIDATE);
             if (DOWNLOAD_LINK.matcher(path).matches()) return Set.of(DOWNLOAD);
         }
-        // The contracts define the cancellation state transition but leave its HTTP route unspecified.
         return Set.of();
     }
 
@@ -66,17 +68,12 @@ enum DistributionAccess {
         return null;
     }
 
-    boolean allowsRole(Set<String> groups) {
-        return groups.contains(role);
-    }
-
-    boolean canGrant(AccountDirectory directory, java.sql.Connection db, UUID subject, UUID organization)
-            throws java.sql.SQLException {
-        var member = directory.active(db, subject);
-        return member != null && organization.equals(member.organization()) && allowsRole(member.groups());
+    boolean hasPermission(Set<String> groups) {
+        return AuthorizationService.hasPermission(groups, scope);
     }
 
     boolean permits(Set<String> groups, AccessTokens.Identity identity, String path, java.time.Instant now) {
-        return allowsRole(groups) && (this != VALIDATE || !path.endsWith(VALIDATE_SEGMENT) || identity.hasRecentTotp(now));
+        boolean recentTotpRequired = this == VALIDATE && (path.endsWith(VALIDATE_SEGMENT) || path.endsWith("/revoke"));
+        return groups.contains(statutoryRole) && hasPermission(groups) && (!recentTotpRequired || identity.hasRecentTotp(now));
     }
 }

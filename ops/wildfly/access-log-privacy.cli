@@ -1,0 +1,8 @@
+# Run after the course scripts. Keep both API and OAuth callback access logs.
+# %U omits the query string. Do not add the request line or request headers.
+/subsystem=undertow/server=default-server/host=${api.name}-host/setting=access-log:write-attribute(name=pattern,value="%m %U %s")
+if (outcome == success) of /subsystem=undertow/server=default-server/host=default-host/setting=access-log:read-resource
+    /subsystem=undertow/server=default-server/host=default-host/setting=access-log:write-attribute(name=pattern,value="%m %U %s")
+else
+    /subsystem=undertow/server=default-server/host=default-host/setting=access-log:add(pattern="%m %U %s")
+end-if

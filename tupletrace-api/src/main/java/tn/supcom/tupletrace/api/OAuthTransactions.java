@@ -24,7 +24,6 @@ public class OAuthTransactions {
     @Resource UserTransaction transaction;
     @Resource(lookup = "java:/jdbc/TupleTraceDS") DataSource database;
     @Inject AccessTokens tokens;
-    @Inject AccountDirectory directory;
 
     @FunctionalInterface interface Work<T> { T run(Connection connection) throws Exception; }
 
@@ -71,8 +70,7 @@ public class OAuthTransactions {
                     if(r.getBoolean(2)) proof=new tn.supcom.tupletrace.security.TotpFactor.Proof(proof.factor(),proof.time(),true);
                 }
             }
-            var distribution = DistributionAccess.forScope(grant.scope());
-            if (distribution != null && !distribution.canGrant(directory, db, grant.subject(), grant.organization())) {
+            if (!AuthorizationService.canGrant(db, grant.subject(), grant.organization(), grant.scope(), proof)) {
                 AuditTrail.write(db, null, null, AuditTrail.ProtocolEvent.OAUTH_EXCHANGE_REFUSED, null, correlation);
                 return null; // Commit code consumption so an already refused authorization cannot be retried.
             }

@@ -13,7 +13,7 @@ import jakarta.ws.rs.core.MediaType;
 @Path("/private")
 public class PrivateResource {
     @GET
-    @RolesAllowed("AUDITEUR")
+    @RolesAllowed("perm:private:read")
     @Produces(MediaType.TEXT_PLAIN)
     public String restrictedMessage() {
         return "TupleTrace";

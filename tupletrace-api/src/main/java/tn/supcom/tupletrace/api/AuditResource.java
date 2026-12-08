@@ -17,7 +17,7 @@ import java.util.*;
 public class AuditResource {
     @Resource(lookup="java:/jdbc/TupleTraceDS") DataSource database;
 
-    @GET @RolesAllowed("AUDITEUR")
+    @GET @RolesAllowed("perm:audit:read")
     public Response page(@Context HttpServletRequest request, @DefaultValue("0") @QueryParam("after") String afterValue,
                          @DefaultValue("50") @QueryParam("limit") String limitValue) throws Exception {
         var who = (AccessTokens.Identity) request.getAttribute(AccessTokens.Identity.class.getName());

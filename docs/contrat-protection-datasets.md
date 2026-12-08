@@ -94,7 +94,9 @@ await fetch(`/api/datasets/${id}/protect`, {
    "tuples": 600, "selectedRows": 121, "watermarkRows": 121, "markedCells": 121, "skippedNullCells": 0,
    "columns": [{"attributeId": 3, "name": "temperature", "values": 600, "markedCells": 121,
                 "changedCells": 64, "maxAbsoluteError": 0.03, "meanAbsoluteError": 0.012,
-                "meanBefore": 24.85, "meanAfter": 24.851, "varianceBefore": 208.2, "varianceAfter": 208.19}]}}}
+                "meanBefore": 24.85, "meanAfter": 24.851, "varianceBefore": 208.2, "varianceAfter": 208.19}],
+   "seal": {"status": "INSUFFICIENT_CAPACITY", "keyId": null, "sealCells": 41, "positionsCovered": 41,
+            "worstBlockErasures": 178}}}}
 ```
 
 ### Rapport de qualité `quality` (BF-WM-02)
@@ -106,8 +108,9 @@ await fetch(`/api/datasets/${id}/protect`, {
 | `tuples` | Nombre de lignes. |
 | `selectedRows` | Lignes sélectionnées par la clé. |
 | `watermarkRows` | Lignes qui portent un bit du filigrane. |
-| `markedCells` | Cellules marquées. |
+| `markedCells` | Cellules marquées (filigrane, plus sceau quand il est inséré). |
 | `skippedNullCells` | Cellules vides ignorées. |
+| `seal` | État du sceau caché, voir ci-dessous. |
 
 **Pour chaque colonne `ELIGIBLE` :**
 
@@ -121,6 +124,21 @@ await fetch(`/api/datasets/${id}/protect`, {
 | `varianceBefore`, `varianceAfter` | Variance avant et après. |
 
 Si une moyenne ou une variance n'est pas calculable (colonne vide), elle vaut `null`.
+
+**Sceau caché `seal` (BF-STG-01) :**
+
+| `status` | Sens |
+|---|---|
+| `EMBEDDED` | Sceau signé et chiffré inséré. `keyId` désigne la clé SEAL qui l'a signé. |
+| `INSUFFICIENT_CAPACITY` | Jeu trop petit pour le sceau : il est protégé sans sceau, normalement. Il faut environ 200 000 lignes avec `gamma` = 5, ou 80 000 avec `gamma` = 2. |
+| `NO_SEAL_KEY` | L'organisation n'a pas de clé SEAL active : jeu protégé sans sceau. Seul ce champ `status` est présent. |
+
+- **Autres champs :**
+  - `sealCells` : cellules qui portent (ou porteraient) un bit du sceau ;
+  - `positionsCovered` : positions couvertes, sur 2 848 ;
+  - `worstBlockErasures` : pire nombre d'octets manquants par bloc Reed-Solomon. Le sceau n'est inséré que si cette valeur est au plus 44.
+- **Interface :** afficher l'état du sceau à côté du rapport de qualité, par exemple « Sceau inséré » ou « Sceau non inséré : jeu trop petit ».
+- **Persistance :** cet objet est enregistré avec le rapport (`tt.dataset_protection.quality_report`), donc relu par `GET /api/datasets/{id}`.
 
 Les extrêmes (`minBefore`, `maxBefore`, `minAfter`, `maxAfter`) ne sont **jamais** renvoyés ni stockés. Ce sont de vraies valeurs de lignes, et la base les refuse à toute profondeur du JSON (CHECK de V12).
 
@@ -139,7 +157,7 @@ Toutes les erreurs répondent en `application/problem+json`, avec `traceId` et s
 | `415` | Corps non vide qui n'est pas `application/json`. |
 | `422` | `gamma` hors de [2, 20] ; ou refus **déterministe** du moteur : aucune colonne `ELIGIBLE`, précision ou tolérance impossible à respecter, type ou schéma incompatible. Dans ce second cas, le jeu passe à `FAILED`, ce qui est **définitif**. |
 | `429` | Un import ou une protection est déjà en cours pour l'organisation. Le limiteur est partagé avec l'import. |
-| `503` | Service indisponible : capacité du serveur, configuration ou clé absente, stockage, base, audit. Également un **contrôle d'intégrité en échec** : fichier source altéré, empreinte ou nombre de lignes différents de la base, source modifiée entre les deux passes du moteur. Le jeu reste alors `IMPORTED`. |
+| `503` | Service indisponible : capacité du serveur, configuration ou clé absente, stockage, base, audit. Également une clé SEAL **déclarée** mais illisible (fichier `.p12`, mot de passe `TT_SEAL_KEYSTORE_PASSWORD`) : jamais de sceau absent sans le dire. Également un **contrôle d'intégrité en échec** : fichier source altéré, empreinte ou nombre de lignes différents de la base, source modifiée entre les deux passes du moteur. Le jeu reste alors `IMPORTED`. |
 
 L'ordre des contrôles est fixe : jeton, scope et rôle, puis paramètres, puis limiteur, puis existence du jeu. Un jeu absent donne donc toujours `404`, même si le stockage ou les clés ne sont pas configurés.
 

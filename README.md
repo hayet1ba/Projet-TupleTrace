@@ -70,10 +70,10 @@ Les droits suivent le principe du **refus par défaut**. Un gestionnaire prépar
 
 ```
 Navigateur (PWA / SPA React) ── zone non fiable
-        │  F1 — HTTPS TLS 1.3 · JWT en mémoire
+        │  F1 — HTTPS TLS 1.3 · PASETO en mémoire
         ▼
 WildFly 42 — Jakarta EE 11 / Java 25 ── zone de confiance serveur
-   Jakarta REST /api/**  ▷ Jakarta Security + Elytron (JWT ES256, RBAC, MFA)
+   Jakarta REST /api/**  ▷ Jakarta Security + Elytron (PASETO v4.public, RBAC, MFA)
    Services CDI : Import · Distribution · Investigation
         │  F2 — tuples canonisés et validés + SecurityContext
         ▼

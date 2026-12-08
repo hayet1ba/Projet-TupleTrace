@@ -151,12 +151,10 @@ public class DistributionResource {
         if (distributionId.isEmpty()) {
             return Responses.refusal(404);
         }
-        if (tracker.isRunning(distributionId.get())) {
-            return Responses.refusal(409);
-        }
         try {
+            // Le suivi des validations n'est consulté qu'après la lecture filtrée par organisation (404 d'abord).
             var cancelled = distributions.cancel(transactions(), who, RequestCorrelation.current(request),
-                    distributionId.get());
+                    distributionId.get(), tracker::isRunning);
             return Responses.ok(200, DistributionJson.detail(cancelled));
         } catch (DistributionException refused) {
             return Responses.refusal(refused, request);

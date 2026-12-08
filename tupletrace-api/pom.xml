@@ -11,7 +11,18 @@
   <artifactId>tupletrace-api</artifactId>
   <packaging>war</packaging>
 
+  <properties>
+    <!-- Aligned with the Hibernate module in WildFly 42.0.0.Final. -->
+    <hibernate.version>7.4.13.Final</hibernate.version>
+  </properties>
+
   <dependencies>
+    <dependency>
+      <groupId>org.hibernate.orm</groupId>
+      <artifactId>hibernate-core</artifactId>
+      <version>${hibernate.version}</version>
+      <scope>provided</scope>
+    </dependency>
     <dependency>
       <groupId>tn.supcom.tupletrace</groupId>
       <artifactId>tupletrace-domain</artifactId>
@@ -44,6 +55,19 @@
   <build>
     <finalName>tupletrace</finalName>
     <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <annotationProcessorPaths>
+            <path>
+              <groupId>org.hibernate.orm</groupId>
+              <artifactId>hibernate-processor</artifactId>
+              <version>${hibernate.version}</version>
+            </path>
+          </annotationProcessorPaths>
+        </configuration>
+      </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-war-plugin</artifactId>

@@ -35,6 +35,14 @@ class OAuthRequestsTest {
         }
     }
 
+    @Test void investigationScopeIsCanonicalAndStandalone() {
+        var p = authorization();
+        p.put("scope", List.of("investigations:run"));
+        assertEquals("investigations:run", OAuthRequests.authorize(clients, p).scope());
+        p.put("scope", List.of("investigations:run profile"));
+        rejected(INVALID_SCOPE, () -> OAuthRequests.authorize(clients, p));
+    }
+
     @Test void officialVectorAndBoundaries() {
         assertEquals(CHALLENGE, Pkce.challenge(VERIFIER));
         assertTrue(Pkce.matches(VERIFIER, CHALLENGE));

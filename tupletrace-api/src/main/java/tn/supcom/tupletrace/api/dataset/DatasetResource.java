@@ -46,10 +46,9 @@ import java.util.regex.Pattern;
  *
  * <p>Contrôles d'accès, du plus extérieur au plus intérieur :
  * <ol>
- *   <li>web.xml (Chaima) : route réservée au rôle PROPRIETAIRE ;</li>
- *   <li>AccountAuthentication (Chaima) : jeton valide, compte actif, scope {@code datasets:import},
- *       rôle PROPRIETAIRE ;</li>
- *   <li>ici : {@code @DenyAll} par défaut, {@code @RolesAllowed("PROPRIETAIRE")} appliqué par le
+ *   <li>web.xml : groupes de permissions calculés depuis les affectations PostgreSQL ;</li>
+ *   <li>AccountAuthentication : compte et organisation actifs, scope exact et permission de la route ;</li>
+ *   <li>ici : {@code @DenyAll} par défaut, {@code @RolesAllowed} appliqué par le
  *       conteneur EJB, puis nouvelle vérification de l'identité et du scope.</li>
  * </ol>
  *
@@ -80,7 +79,7 @@ public class DatasetResource {
     private final DatasetQueries queries = new DatasetQueries();
 
     @POST
-    @RolesAllowed("PROPRIETAIRE")
+    @RolesAllowed("perm:datasets:import")
     @Consumes(MediaType.MULTIPART_FORM_DATA)
     @Produces(MediaType.APPLICATION_JSON)
     public Response importDataset(@Context HttpServletRequest request,
@@ -108,7 +107,7 @@ public class DatasetResource {
      * Aucun paramètre accepté ; chaque élément vaut {@code {id, name, version, rows, status}}.
      */
     @GET
-    @RolesAllowed("PROPRIETAIRE")
+    @RolesAllowed("perm:datasets:read")
     @Produces(MediaType.APPLICATION_JSON)
     public Response list(@Context HttpServletRequest request) {
         var who = identity(request);
@@ -133,7 +132,7 @@ public class DatasetResource {
      */
     @GET
     @Path("{id}")
-    @RolesAllowed("PROPRIETAIRE")
+    @RolesAllowed("perm:datasets:read")
     @Produces(MediaType.APPLICATION_JSON)
     public Response item(@Context HttpServletRequest request, @PathParam("id") String id) {
         var who = identity(request);
@@ -164,7 +163,7 @@ public class DatasetResource {
      */
     @POST
     @Path("{id}/protect")
-    @RolesAllowed("PROPRIETAIRE")
+    @RolesAllowed("perm:datasets:protect")
     @Produces(MediaType.APPLICATION_JSON)
     public Response protect(@Context HttpServletRequest request, @PathParam("id") String id,
                             @HeaderParam(HttpHeaders.CONTENT_TYPE) String contentType, InputStream body) {

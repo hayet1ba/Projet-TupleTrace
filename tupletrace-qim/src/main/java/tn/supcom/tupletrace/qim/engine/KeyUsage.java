@@ -20,7 +20,11 @@ public enum KeyUsage {
      */
     FINGERPRINT("fp"),
     /** Position, dans le code de 64 bits, du bit porté par une ligne de la couche FINGERPRINT. */
-    FINGERPRINT_POSITION("fppos");
+    FINGERPRINT_POSITION("fppos"),
+    /** Position, dans le sceau codé, du bit porté par une ligne de la couche SEAL : HMAC(K_stg, pk) mod n. */
+    SEAL_POSITION("stg"),
+    /** Clé AES-256-GCM du sceau, K_seal (cahier conceptuel : HKDF(Km, "seal-enc" ∥ id_jeu ∥ version)). */
+    SEAL_ENCRYPTION("seal-enc");
 
     private final String label;
 

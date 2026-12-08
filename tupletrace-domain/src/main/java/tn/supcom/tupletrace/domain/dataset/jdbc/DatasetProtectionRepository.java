@@ -3,6 +3,7 @@ package tn.supcom.tupletrace.domain.dataset.jdbc;
 import tn.supcom.tupletrace.domain.dataset.DatasetProtection;
 import tn.supcom.tupletrace.domain.dataset.NewDatasetProtection;
 import tn.supcom.tupletrace.domain.dataset.Sha256Digest;
+import tn.supcom.tupletrace.domain.distribution.jdbc.ValidationRepository;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -43,6 +44,24 @@ public final class DatasetProtectionRepository {
             try (var rows = insert.executeQuery()) {
                 rows.next();
                 return new DatasetProtection(protection, DatasetRepository.instant(rows, 1));
+            }
+        }
+    }
+
+    /**
+     * La clé SEAL active de l'organisation (V2, usage {@code SEAL}) : signature du sceau caché. Vide si
+     * l'organisation n'en a pas déclaré ; le jeu est alors protégé sans sceau.
+     */
+    public Optional<ValidationRepository.SigningKey> activeSealKey(Connection connection, UUID organizationId)
+            throws SQLException {
+        try (var query = connection.prepareStatement("""
+                SELECT key_id, store_alias FROM tt.signing_key_version
+                WHERE organization_id = ? AND purpose = 'SEAL' AND status = 'ACTIVE'""")) {
+            query.setObject(1, Objects.requireNonNull(organizationId, "organisation"));
+            try (var rows = query.executeQuery()) {
+                return rows.next()
+                        ? Optional.of(new ValidationRepository.SigningKey(rows.getObject(1, UUID.class), rows.getString(2)))
+                        : Optional.empty();
             }
         }
     }

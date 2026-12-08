@@ -134,4 +134,27 @@ class DistributionResourcesTest {
         assertTrue(text.contains("\"recipients\":[{\"recipientId\":\"" + recipient.id() + "\""), text);
         assertTrue(text.contains("\"validatedBy\":null"));
     }
+
+    /**
+     * WFLYEJB0364 : dans le domaine TupleTrace, une méthode EJB sans métadonnée de sécurité est refusée. Le
+     * worker est fermé par défaut et n'admet que le rôle de la route qui l'appelle ; jamais @PermitAll.
+     */
+    @Test
+    void theAsynchronousWorkerAdmitsOnlyTheValidatingRole() throws NoSuchMethodException {
+        var type = DistributionValidationWorker.class;
+        assertNotNull(type.getAnnotation(DenyAll.class));
+        assertNotNull(type.getAnnotation(Stateless.class));
+        assertNull(type.getAnnotation(PermitAll.class));
+        var validate = type.getMethod("validate", DistributionValidationService.Accepted.class);
+        assertNotNull(validate.getAnnotation(jakarta.ejb.Asynchronous.class));
+        assertEquals(Set.of("PROPRIETAIRE"), roles(validate));
+        assertNull(validate.getAnnotation(PermitAll.class));
+        var route = routes(DistributionResource.class).get("POST {id}/validate");
+        assertEquals(roles(route), roles(validate), "même rôle que la route appelante");
+        for (var method : type.getDeclaredMethods()) {
+            if (java.lang.reflect.Modifier.isPublic(method.getModifiers()) && !method.equals(validate)) {
+                fail("méthode publique inattendue : " + method.getName());
+            }
+        }
+    }
 }

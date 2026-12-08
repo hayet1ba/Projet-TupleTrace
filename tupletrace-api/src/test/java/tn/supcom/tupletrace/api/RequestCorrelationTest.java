@@ -43,6 +43,8 @@ class RequestCorrelationTest {
             case "getRequestURI" -> path;
             case "getMethod" -> "GET";
             case "getContextPath" -> "";
+            case "getServletPath" -> "/api";
+            case "getPathInfo" -> path.substring("/api".length());
             default -> throw new AssertionError(method);
         });
     }
@@ -196,6 +198,46 @@ class RequestCorrelationTest {
         assertEquals("Bearer realm=\"TupleTrace\"", headers.get("WWW-Authenticate"));
     }
 
+    @Test void servletErrorDispatchPreservesTheServerCorrelationAndRejectsDirectRequests() throws Exception {
+        var request = request(Map.of("X-Correlation-ID", UUID.randomUUID().toString()));
+        var correlation = RequestCorrelation.current(request);
+        var headers = new HashMap<String, String>();
+        var statuses = new ArrayList<Integer>();
+        var body = new java.io.StringWriter();
+        var response = stub(HttpServletResponse.class, (p, method, args) -> {
+            switch (method.getName()) {
+                case "setHeader" -> headers.put((String) args[0], (String) args[1]);
+                case "getWriter" -> { return new java.io.PrintWriter(body); }
+                case "setContentType" -> headers.put("Content-Type", (String) args[0]);
+                case "setStatus" -> statuses.add((Integer) args[0]);
+                default -> throw new AssertionError(method);
+            }
+            return null;
+        });
+        var endpoint = new ServiceUnavailableError();
+        var direct = new jakarta.servlet.http.HttpServletRequestWrapper(request) {
+            @Override public jakarta.servlet.DispatcherType getDispatcherType() {
+                return jakarta.servlet.DispatcherType.REQUEST;
+            }
+        };
+        endpoint.service(direct, response);
+        assertEquals(List.of(404), statuses);
+        assertEquals("", body.toString());
+
+        request.setAttribute(jakarta.servlet.RequestDispatcher.ERROR_STATUS_CODE, 503);
+        var error = new jakarta.servlet.http.HttpServletRequestWrapper(request) {
+            @Override public jakarta.servlet.DispatcherType getDispatcherType() {
+                return jakarta.servlet.DispatcherType.ERROR;
+            }
+        };
+        endpoint.service(error, response);
+        assertEquals(List.of(404, 503), statuses);
+        assertEquals("application/problem+json", headers.get("Content-Type"));
+        assertEquals("no-store", headers.get("Cache-Control"));
+        assertEquals(correlation.toString(), headers.get(RequestCorrelation.HEADER));
+        assertEquals(ProblemResponses.body(503, correlation.toString()), body.toString());
+    }
+
     @Test void legacyAuthorizationUsesTheCanonicalMappingToDenyDistributionAliases() {
         var encoded = stub(HttpServletRequest.class, (p, method, args) -> switch (method.getName()) {
             case "getRequestURI" -> "/api/%64istributions";
@@ -204,6 +246,65 @@ class RequestCorrelationTest {
             default -> throw new AssertionError(method);
         });
         assertFalse(AccountAuthentication.legacyRouteAllows(encoded));
+    }
+
+    @Test void organizationReadDeferralRequiresTheExactUuidGetAndMethodBinding() throws Exception {
+        var path = "/api/organizations/" + UUID.randomUUID();
+        assertTrue(OrganizationScopeFilter.isOrganizationRead("GET", path));
+        for (String alias : List.of("/api/organizations", path + "/", path + "/child", path + ";alias",
+                path.replace("/organizations", "/%6frganizations"), "/api/organizations/unknown")) {
+            assertFalse(OrganizationScopeFilter.isOrganizationRead("GET", alias), alias);
+        }
+        for (String method : List.of("HEAD", "OPTIONS", "POST", "DELETE")) {
+            assertFalse(OrganizationScopeFilter.isOrganizationRead(method, path), method);
+        }
+        var resourceMethod = OrganizationResource.class.getMethod("organization", UUID.class, HttpServletRequest.class);
+        assertTrue(resourceMethod.isAnnotationPresent(OrganizationBound.class));
+        assertTrue(OrganizationScopeFilter.class.isAnnotationPresent(OrganizationBound.class));
+    }
+
+    @Test void foreignAndUnknownOrganizationsTakePrecedenceOverScopePermissionAndMfa() {
+        var user = UUID.randomUUID();
+        var own = UUID.randomUUID();
+        var member = organizationMember(user, own, Set.of(), null);
+        for (var target : List.of(UUID.randomUUID(), UUID.randomUUID())) {
+            var request = request("/api/organizations/" + target, Map.of());
+            for (var token : List.of(new AccessTokens.Identity(user, user, null, own, null),
+                    new AccessTokens.Identity(user, user, null, own, null, "profile"))) {
+                assertEquals(OrganizationScopeFilter.Decision.NOT_FOUND,
+                        OrganizationScopeFilter.decide(request, member, token, target.toString()));
+            }
+        }
+    }
+
+    @Test void ownOrganizationRequiresPermissionAndAuthenticMfaAfterScopeValidation() {
+        var user = UUID.randomUUID();
+        var own = UUID.randomUUID();
+        var factor = UUID.randomUUID();
+        var proof = new tn.supcom.tupletrace.security.TotpFactor.Proof(factor, java.time.Instant.now(), false);
+        var legacy = new AccessTokens.Identity(user, user, null, own, proof);
+        var scoped = new AccessTokens.Identity(user, user, null, own, proof, "organizations:read");
+        var weak = new AccessTokens.Identity(user, user, null, own, null, "organizations:read");
+        var wrongScope = new AccessTokens.Identity(user, user, null, own, proof, "profile");
+        var ownRequest = request("/api/organizations/" + own, Map.of());
+        var permitted = organizationMember(user, own, Set.of("perm:organizations:read"), factor);
+
+        assertEquals(OrganizationScopeFilter.Decision.UNAUTHENTICATED,
+                OrganizationScopeFilter.decide(ownRequest, permitted, null, own.toString()));
+        assertEquals(OrganizationScopeFilter.Decision.FORBIDDEN, OrganizationScopeFilter.decide(
+                ownRequest, organizationMember(user, own, Set.of(), factor), scoped, own.toString()));
+        assertEquals(OrganizationScopeFilter.Decision.FORBIDDEN, OrganizationScopeFilter.decide(
+                ownRequest, organizationMember(user, own, permitted.groups(), null), weak, own.toString()));
+        assertEquals(OrganizationScopeFilter.Decision.ALLOW,
+                OrganizationScopeFilter.decide(ownRequest, permitted, scoped, own.toString()));
+        assertEquals(OrganizationScopeFilter.Decision.INSUFFICIENT_SCOPE,
+                OrganizationScopeFilter.decide(ownRequest, permitted, legacy, own.toString()));
+        assertEquals(OrganizationScopeFilter.Decision.INSUFFICIENT_SCOPE,
+                OrganizationScopeFilter.decide(ownRequest, permitted, wrongScope, own.toString()));
+    }
+
+    private static AccountDirectory.Membership organizationMember(UUID user, UUID organization, Set<String> groups, UUID factor) {
+        return new AccountDirectory.Membership(user, organization, "fixture", false, factor, factor != null, groups);
     }
 
     @Test void publicRequestKeepsOneIdFromAuthenticationToRest() {

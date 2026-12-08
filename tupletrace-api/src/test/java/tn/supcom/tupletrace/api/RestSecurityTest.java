@@ -5,6 +5,7 @@ import com.tngtech.archunit.core.importer.ClassFileImporter;
 import jakarta.annotation.security.DenyAll;
 import jakarta.annotation.security.PermitAll;
 import jakarta.annotation.security.RolesAllowed;
+import jakarta.annotation.security.RunAs;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.HttpMethod;
@@ -63,12 +64,29 @@ class RestSecurityTest {
             }
             var publicRoutes = Map.of(HealthResource.class, "/health#health",
                     JwksResource.class, "/.well-known/jwks.json#publicKeys",
-                    LoginResource.class, "/auth/login#login");
+                    LoginResource.class, "/auth/login#login",
+                    ResetRequestResource.class, "/iam/access/request-reset#request");
             var resource = method.getDeclaringClass();
             assertTrue(publicRoutes.containsKey(resource), method.toString());
             assertEquals(publicRoutes.get(resource), resource.getAnnotation(Path.class).value() + "#" + method.getName());
-            assertTrue(method.isAnnotationPresent(resource == LoginResource.class ? POST.class : GET.class));
+            boolean publicPost = resource == LoginResource.class || resource == ResetRequestResource.class;
+            assertTrue(method.isAnnotationPresent(publicPost ? POST.class : GET.class));
             assertFalse(method.isAnnotationPresent(Path.class));
+        }
+    }
+
+    @Test
+    void onlyResetAdmissionCarriesTheResetDispatchRole() throws NoSuchMethodException {
+        var worker = ResetDelivery.class.getMethod("request", String.class, java.util.UUID.class);
+        assertArrayEquals(new String[]{ResetDelivery.INVOKER_ROLE}, worker.getAnnotation(RolesAllowed.class).value());
+        assertFalse(worker.isAnnotationPresent(PermitAll.class));
+        assertEquals(ResetDelivery.INVOKER_ROLE, ResetRequestResource.class.getAnnotation(RunAs.class).value());
+
+        var classes = new ClassFileImporter().importPath(java.nio.file.Path.of("target", "classes"));
+        for (var type : classes) {
+            if (type.isAnnotatedWith(RunAs.class) && ResetDelivery.INVOKER_ROLE.equals(type.getAnnotationOfType(RunAs.class).value())) {
+                assertEquals(ResetRequestResource.class.getName(), type.getName());
+            }
         }
     }
 
