@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ApiError, api, errorMessage } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { roleText } from '../auth/roles';
+import RecoveryCodes from '../components/RecoveryCodes';
 import StepUpForm from '../components/StepUpForm';
 import { USE_MOCK_AUTH } from '../mocks/data';
 
@@ -38,6 +39,7 @@ export default function Account() {
         <button disabled={!ok} onClick={() => void revoke()}>Retirer mon second facteur</button>
         {msg && <p className="error" role="alert">{msg}</p>}
       </div>
+      <RecoveryCodes />
       {stepUp && <StepUpForm scopes={['profile', 'mfa:revoke']} />}
     </section>
   );

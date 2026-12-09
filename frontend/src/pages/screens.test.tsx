@@ -49,18 +49,22 @@ describe('écrans', () => {
   });
 
   it('distribution : le préparateur ne peut pas valider', async () => {
-    await prepareDistribution('mock-1', ['a@demo.local'], 'mock-owner');
+    await prepareDistribution('mock-1', [{ recipientId: 'r1', quota: 1 }], 'mock-owner');
     renderAs('owner', <Distributions />);
+    await userEvent.click(await screen.findByRole('button', { name: /détail de la distribution/i }));
     expect(await screen.findByRole('button', { name: 'Valider' })).toBeDisabled();
   });
 
   it('ma copie : téléchargement proposé au destinataire', async () => {
     renderAs('recipient', <MyCopy />);
-    await waitFor(() => expect(screen.getByRole('button', { name: /télécharger ma copie/i })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('button', { name: /télécharger la copie/i })).toBeEnabled());
   });
 
-  it('investigation : lancer désactivé sans fichier', () => {
+  it('investigation : lancer désactivé sans fichier ni identifiant de jeu valide', async () => {
     renderAs('investigator', <Investigations />);
+    expect(screen.getByRole('button', { name: /lancer/i })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText(/identifiant du jeu/i), 'id01');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/UUID/);
     expect(screen.getByRole('button', { name: /lancer/i })).toBeDisabled();
   });
 

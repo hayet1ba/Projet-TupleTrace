@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import ErrorBoundary from './ErrorBoundary';
 import { useAuth } from '../auth/AuthContext';
 import { NAV, hasAny, roleText } from '../auth/roles';
 import { USE_MOCKS, USE_MOCK_AUTH } from '../mocks/data';
@@ -18,6 +19,7 @@ function useOnline() {
 export default function Layout() {
   const { user, logout } = useAuth();
   const online = useOnline();
+  const { pathname } = useLocation();
   if (!user) return null;
   const items = NAV.filter((n) => hasAny(user, n.roles));
 
@@ -50,7 +52,7 @@ export default function Layout() {
             Vous êtes hors ligne. Seule l'interface est disponible ; aucune donnée métier n'est conservée.
           </div>
         )}
-        <main id="main" tabIndex={-1}><Outlet /></main>
+        <main id="main" tabIndex={-1}><ErrorBoundary key={pathname}><Outlet /></ErrorBoundary></main>
       </div>
     </div>
   );
