@@ -8,7 +8,8 @@ import './styles.css';
 
 registerSW({ immediate: true });
 
-createRoot(document.getElementById('root')!).render(
+// Les erreurs interceptées ne sont pas écrites dans la console (elles pourraient contenir des données).
+createRoot(document.getElementById('root')!, { onCaughtError: () => {} }).render(
   <StrictMode>
     <BrowserRouter>
       <AuthProvider><App /></AuthProvider>

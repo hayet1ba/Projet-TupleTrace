@@ -49,18 +49,22 @@ describe('écrans', () => {
   });
 
   it('distribution : le préparateur ne peut pas valider', async () => {
-    await prepareDistribution('mock-1', ['a@demo.local'], 'mock-owner');
+    await prepareDistribution('mock-1', [{ recipientId: 'r1', quota: 1 }], 'mock-owner');
     renderAs('owner', <Distributions />);
+    await userEvent.click(await screen.findByRole('button', { name: /détail de la distribution/i }));
     expect(await screen.findByRole('button', { name: 'Valider' })).toBeDisabled();
   });
 
   it('ma copie : téléchargement proposé au destinataire', async () => {
     renderAs('recipient', <MyCopy />);
-    await waitFor(() => expect(screen.getByRole('button', { name: /télécharger ma copie/i })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('button', { name: /télécharger la copie/i })).toBeEnabled());
   });
 
-  it('investigation : lancer désactivé sans fichier', () => {
+  it('investigation : lancer désactivé sans fichier ni identifiant de jeu valide', async () => {
     renderAs('investigator', <Investigations />);
+    expect(screen.getByRole('button', { name: /lancer/i })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText(/identifiant du jeu/i), 'id01');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/UUID/);
     expect(screen.getByRole('button', { name: /lancer/i })).toBeDisabled();
   });
 
@@ -71,10 +75,22 @@ describe('écrans', () => {
     expect(screen.getByRole('heading', { name: /indéterminé/i })).toBeInTheDocument();
   });
 
-  it('admin et audit : tableaux affichés', async () => {
-    renderAs('admin', <Admin />);
-    expect(await screen.findByText('proprietaire@demo.local')).toBeInTheDocument();
+  it('audit : tableau affiché', async () => {
     renderAs('auditor', <Audit />);
     expect(await screen.findByText('DATASET_IMPORTED')).toBeInTheDocument();
+  });
+
+  it('admin : validation locale avant tout appel, opérations sensibles confirmées', async () => {
+    const user = userEvent.setup();
+    renderAs('admin', <Admin />);
+    await user.click(screen.getByRole('button', { name: /valider/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/e-mail invalide/i);
+    await user.type(screen.getByLabelText(/e-mail/i), 'nouveau@demo.local');
+    await user.click(screen.getByRole('button', { name: /valider/i }));
+    expect(await screen.findByRole('status')).toHaveTextContent(/invitation envoyée/i);
+    await user.selectOptions(screen.getByLabelText(/opération/i), 'suspend');
+    await user.type(screen.getByLabelText(/identifiant du compte/i), '0f8c1a2b-1111-4222-8333-944455556666');
+    await user.click(screen.getByRole('button', { name: /valider/i }));
+    expect(screen.getByRole('button', { name: /confirmer/i })).toBeInTheDocument();
   });
 });

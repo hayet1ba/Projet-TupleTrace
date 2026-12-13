@@ -11,7 +11,7 @@ import { MOCK_USERS } from '../mocks/data';
 expect.extend(matchers);
 
 /** Par défaut le jeton de test porte tous les scopes métier ; passer '' pour tester l'écran d'autorisation. */
-export const ALL_SCOPES = 'profile datasets:read datasets:import datasets:protect audit:read';
+export const ALL_SCOPES = 'profile datasets:read datasets:import datasets:protect audit:read copies:download distributions:validate';
 
 export function renderAs(role: Role, ui: ReactElement, path = '/', scope = ALL_SCOPES) {
   return render(

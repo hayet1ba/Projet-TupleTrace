@@ -14,6 +14,7 @@ export default function Schema() {
   const [tol, setTol] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<Dataset | null>(null);
+  const [busy, setBusy] = useState(false);
   if (created) {
     return (
       <section>
@@ -34,11 +35,13 @@ export default function Schema() {
       const msg = toleranceError(c.name, Number((tol[c.name] ?? '').replace(',', '.')), c.scale ?? 0);
       if (msg) return setError(msg);
     }
+    setError(null); setBusy(true);
     try {
       const d = await createDataset(draft!, draft!.pk!, cols.map((c) => ({ name: c.name, tolerance: Number((tol[c.name] ?? '').replace(',', '.')) })));
       setDraft(null);
       setCreated(d);
     } catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); }
   }
 
   return (
@@ -74,7 +77,7 @@ export default function Schema() {
         </table>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
-      <button onClick={() => void save()}>Enregistrer le jeu</button>
+      <button disabled={busy} onClick={() => void save()}>{busy ? 'Envoi en cours…' : 'Enregistrer le jeu'}</button>
     </section>
   );
 }

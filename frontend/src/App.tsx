@@ -16,6 +16,7 @@ import Investigations from './pages/Investigations';
 import Login from './pages/Login';
 import MyCopy from './pages/MyCopy';
 import Placeholder from './pages/Placeholder';
+import Recipients from './pages/Recipients';
 import Schema from './pages/Schema';
 
 export default function App() {
@@ -23,8 +24,10 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
+      <Route path="/iam/activate" element={<Activation />} />
       <Route path="/activation" element={<Activation />} />
       <Route path="/reinitialisation" element={<ResetPassword />} />
+      <Route path="/iam/reset" element={<ResetPassword />} />
       <Route path="/mot-de-passe-oublie" element={<RequestReset />} />
       <Route element={<RequireRole />}>
         <Route element={<Layout />}>
@@ -41,10 +44,21 @@ export default function App() {
           <Route element={<RequireRole roles={['owner', 'manager']} />}>
             <Route path="distributions" element={<Distributions />} />
           </Route>
-          <Route element={<RequireRole roles={['recipient']} />}><Route path="copies" element={<MyCopy />} /></Route>
-          <Route element={<RequireRole roles={['owner', 'investigator']} />}><Route path="investigations" element={<Investigations />} /></Route>
-          <Route element={<RequireRole roles={['admin']} />}><Route path="admin" element={<Admin />} /></Route>
-          <Route element={<RequireRole roles={['auditor']} />}><Route path="audit" element={<Audit />} /></Route>
+          <Route element={<RequireRole roles={['manager']} />}>
+            <Route element={<RequireScope scope="recipients:manage" />}><Route path="recipients" element={<Recipients />} /></Route>
+          </Route>
+          <Route element={<RequireRole roles={['recipient']} />}>
+            <Route element={<RequireScope scope="copies:download" />}><Route path="copies" element={<MyCopy />} /></Route>
+          </Route>
+          <Route element={<RequireRole roles={['investigator']} />}>
+            <Route element={<RequireScope scope="investigations:run" />}><Route path="investigations" element={<Investigations />} /></Route>
+          </Route>
+          <Route element={<RequireRole roles={['admin']} permissions={['iam:admin']} />}>
+            <Route element={<RequireScope scope="iam:admin" />}><Route path="admin" element={<Admin />} /></Route>
+          </Route>
+          <Route element={<RequireRole roles={['auditor']} />}>
+            <Route element={<RequireScope scope="audit:read" />}><Route path="audit" element={<Audit />} /></Route>
+          </Route>
           <Route path="account" element={<Account />} />
           <Route path="*" element={<Placeholder title="Page introuvable" bf="404" />} />
         </Route>

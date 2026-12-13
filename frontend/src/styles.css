@@ -92,3 +92,5 @@ tr.muted { color: var(--ink-2); }
   main { padding: 1.25rem; } .banner { padding: .55rem 1.25rem; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+main section:not(.card) > h2 { margin: 1.5rem 0 .75rem; }
+code { overflow-wrap: anywhere; }
