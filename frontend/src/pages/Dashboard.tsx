@@ -1,11 +1,11 @@
 import { Link } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
-import { NAV, hasAny, roleText } from '../auth/roles';
+import { NAV, canSee, roleText } from '../auth/roles';
 
 export default function Dashboard() {
   const { user } = useAuth();
   if (!user) return null;
-  const actions = NAV.filter((n) => n.to !== '/' && hasAny(user, n.roles));
+  const actions = NAV.filter((n) => n.to !== '/' && canSee(user, n));
   return (
     <section>
       <h1>Bonjour, {user.displayName}</h1>

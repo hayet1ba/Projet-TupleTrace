@@ -24,8 +24,10 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
+      <Route path="/iam/activate" element={<Activation />} />
       <Route path="/activation" element={<Activation />} />
       <Route path="/reinitialisation" element={<ResetPassword />} />
+      <Route path="/iam/reset" element={<ResetPassword />} />
       <Route path="/mot-de-passe-oublie" element={<RequestReset />} />
       <Route element={<RequireRole />}>
         <Route element={<Layout />}>
@@ -51,7 +53,9 @@ export default function App() {
           <Route element={<RequireRole roles={['investigator']} />}>
             <Route element={<RequireScope scope="investigations:run" />}><Route path="investigations" element={<Investigations />} /></Route>
           </Route>
-          <Route element={<RequireRole roles={['admin']} />}><Route path="admin" element={<Admin />} /></Route>
+          <Route element={<RequireRole roles={['admin']} permissions={['iam:admin']} />}>
+            <Route element={<RequireScope scope="iam:admin" />}><Route path="admin" element={<Admin />} /></Route>
+          </Route>
           <Route element={<RequireRole roles={['auditor']} />}>
             <Route element={<RequireScope scope="audit:read" />}><Route path="audit" element={<Audit />} /></Route>
           </Route>

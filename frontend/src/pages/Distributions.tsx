@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { errorMessage } from '../api/client';
-import { getDistribution, listDistributions, prepareDistribution, revokeDistribution, validateDistribution } from '../api/services';
+import { cancelDistribution, getDistribution, listDistributions, prepareDistribution, revokeDistribution, validateDistribution } from '../api/services';
 import type { Distribution, DistributionDetail } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import { ScopePrompt } from '../components/RequireScope';
@@ -11,7 +11,7 @@ import { UUID, failureText, parsePlans } from '../lib/distribution';
 import { useAsync } from '../lib/useAsync';
 import { USE_MOCKS } from '../mocks/data';
 
-const STATE = { PENDING: 'En attente de validation', VALIDATED: 'Validée', FAILED: 'Échec', REVOKED: 'Révoquée' } as const;
+const STATE: Record<string, string> = { PENDING: 'En attente de validation', VALIDATED: 'Validée', FAILED: 'Échec', REVOKED: 'Révoquée', CANCELLED: 'Annulée', CANCELED: 'Annulée' };
 const POLL_MS = 3000;
 
 /** Un jeton porte un seul scope : préparer (gestionnaire) ou valider (propriétaire). */
@@ -49,7 +49,7 @@ function Board({ canPrepare, canValidate }: { canPrepare: boolean; canValidate: 
             <tbody>{list.data.map((d: Distribution) => (
               <tr key={d.id}>
                 <th scope="row">{d.datasetName}</th><td>{d.recipientCount}</td>
-                <td><span className={`badge b-${d.state}`}>{STATE[d.state]}</span>{d.failureCode && <small> {failureText(d.failureCode)}</small>}</td>
+                <td><span className={`badge b-${d.state}`}>{STATE[d.state] ?? d.state}</span>{d.failureCode && <small> {failureText(d.failureCode)}</small>}</td>
                 <td><button type="button" aria-label={`Détail de la distribution de ${d.datasetName}`} onClick={() => setSelected(d.id)}>Détail</button></td>
               </tr>
             ))}</tbody>
@@ -123,6 +123,14 @@ function Detail({ id, canValidate, onChange }: { id: string; canValidate: boolea
     return () => { alive = false; clearTimeout(timer); };
   }, [d, error, id, onChange]);
 
+  // Annuler ne demande pas la preuve forte : le serveur contrôle le droit (distributions:prepare ou validate).
+  async function cancel() {
+    setBusy(true); setError(null);
+    try { setD(await cancelDistribution(id)); onChange(); }
+    catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); }
+  }
+
   async function act(action: (x: string) => Promise<DistributionDetail>) {
     if (!isStrong()) return setStepUp(true);
     setBusy(true); setError(null); setConfirmRevoke(false);
@@ -139,12 +147,15 @@ function Detail({ id, canValidate, onChange }: { id: string; canValidate: boolea
       <Status loading={!d && !error} error={error} />
       {d && (
         <>
-          <p>État : {STATE[d.state]}</p>
+          <p>État : {STATE[d.state] ?? d.state}</p>
           {d.recipients.length > 0 && <ul>{d.recipients.map((r) => <li key={r.recipientId}>{r.email} (quota {r.quota})</li>)}</ul>}
           {running && <p role="status">Validation en cours…</p>}
           {d.validation?.lastFailure && <p className="error" role="alert">{failureText(d.validation.lastFailure)}</p>}
           {canValidate && d.state === 'PENDING' && !running && (
             <button type="button" disabled={busy || self} onClick={() => void act(validateDistribution)}>Valider</button>
+          )}
+          {d.state === 'PENDING' && !running && (
+            <button type="button" disabled={busy} onClick={() => void cancel()}>Annuler la distribution</button>
           )}
           {d.state === 'PENDING' && self && <small>Vous l’avez préparée : un autre propriétaire doit la valider.</small>}
           {canValidate && d.state === 'VALIDATED' && (confirmRevoke

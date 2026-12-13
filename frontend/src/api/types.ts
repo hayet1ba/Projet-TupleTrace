@@ -10,6 +10,8 @@ export interface SessionUser {
   expiresAt?: number;
   /** Date de la dernière preuve TOTP (claim auth_time), pour la ré-authentification ≤ 5 min. */
   strongAuthAt?: number;
+  /** Permissions effectives du profil (GET /api/auth/me). Absentes d'un serveur plus ancien : alors seuls les rôles décident de l'affichage. */
+  permissions?: string[];
 }
 
 export type DatasetStatus = 'IMPORTED' | 'PROTECTED' | 'FAILED';
@@ -32,6 +34,10 @@ export interface Dataset {
   status: DatasetStatus;
   protection?: Protection | null;
 }
+
+/** Opérations livrées par POST /api/iam/admin/{action} (docs : catalogue IAM). Aucune liste ni réactivation. */
+export type AdminAction = 'invite' | 'grant' | 'remove' | 'suspend' | 'revoke';
+export type ManageableRole = 'GESTIONNAIRE' | 'DESTINATAIRE' | 'ENQUETEUR';
 
 export type DistributionState = 'PENDING' | 'VALIDATED' | 'FAILED' | 'REVOKED';
 
@@ -79,4 +85,3 @@ export interface InvestigationResult {
 }
 /** GET /api/audit : ni acteur ni empreinte ne sont exposés par le serveur. */
 export interface AuditEvent { position: number; occurredAt: string; event: string; traceId: string }
-export interface Account { id: string; email: string; role: Role; active: boolean }

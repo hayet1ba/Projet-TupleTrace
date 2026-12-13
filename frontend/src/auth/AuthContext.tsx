@@ -3,7 +3,7 @@ import { API_BASE } from '../api/base';
 import { ApiError, api, setAccessToken, setUnauthenticatedHandler } from '../api/client';
 import type { Role, SessionUser } from '../api/types';
 import { MOCK_USERS, USE_MOCK_AUTH } from '../mocks/data';
-import { BACKEND_ROLES, PRIVILEGED } from './roles';
+import { BACKEND_ROLES, PRIVILEGED, parsePermissions } from './roles';
 import { beginAuthorization, tokenRequestBody, type OAuthScope } from './pkce';
 import { goTo } from './redirect';
 import { decodeClaims } from './token';
@@ -42,7 +42,7 @@ const TRACE_HEADER = 'X-Correlation-ID';
  * c'est un confort d'affichage, le serveur contrôle tout.
  */
 const PROFILE_KEY = 'tt.profile';
-interface SavedProfile { sub: string; displayName: string; roles: Role[] }
+interface SavedProfile { sub: string; displayName: string; roles: Role[]; permissions?: string[] }
 function saveProfile(p: SavedProfile) { try { sessionStorage.setItem(PROFILE_KEY, JSON.stringify(p)); } catch { /* stockage indisponible */ } }
 function dropProfile() { try { sessionStorage.removeItem(PROFILE_KEY); } catch { /* stockage indisponible */ } }
 function loadProfile(sub: string): SavedProfile | null {
@@ -52,7 +52,7 @@ function loadProfile(sub: string): SavedProfile | null {
     const { sub: s, displayName, roles } = p as Partial<SavedProfile>;
     const known = Object.values(BACKEND_ROLES);
     if (s !== sub || typeof displayName !== 'string' || !Array.isArray(roles)) return null;
-    return { sub: s, displayName, roles: roles.filter((r): r is Role => known.includes(r)) };
+    return { sub: s, displayName, roles: roles.filter((r): r is Role => known.includes(r)), permissions: parsePermissions((p as { permissions?: unknown }).permissions) };
   } catch { return null; }
 }
 
@@ -113,10 +113,10 @@ export function AuthProvider({ children, initialUser, initialScope = '' }: { chi
     let profile: SavedProfile;
     if (grantedScopes.includes('profile')) {
       // GET /api/auth/me -> {id, org, roles:[...]} ; exige le scope "profile".
-      let me: { displayName?: string; roles?: string[] } = {};
+      let me: { displayName?: string; roles?: string[]; permissions?: unknown } = {};
       try { me = await api('/auth/me'); } catch (e) { if (e instanceof ApiError && e.kind === 'unauthenticated') throw e; }
       const roles = (me.roles ?? []).map((r) => BACKEND_ROLES[r]).filter((r): r is Role => !!r);
-      profile = { sub: claims.sub, displayName: me.displayName ?? 'Utilisateur connecté', roles };
+      profile = { sub: claims.sub, displayName: me.displayName ?? 'Utilisateur connecté', roles, permissions: parsePermissions(me.permissions) };
       saveProfile(profile);
     } else {
       // Jeton métier (datasets:*, audit:read…) : /auth/me est fermé, on reprend le profil de la connexion « profile ».
@@ -126,7 +126,7 @@ export function AuthProvider({ children, initialUser, initialScope = '' }: { chi
     }
     setScope(granted);
     setNotice(null);
-    setUser({ id: claims.sub, displayName: profile.displayName, roles: profile.roles, expiresAt: claims.exp, strongAuthAt: claims.authTime });
+    setUser({ id: claims.sub, displayName: profile.displayName, roles: profile.roles, permissions: profile.permissions, expiresAt: claims.exp, strongAuthAt: claims.authTime });
   }, []);
 
   const loginMock = useCallback((role: Role) => { if (USE_MOCK_AUTH) setUser(MOCK_USERS[role]); }, []);

@@ -1,7 +1,7 @@
 // Une seule couche d'accès : mocks si VITE_USE_MOCKS=true, vraies routes du recueil (§3) sinon.
 import { buildImportConfig } from '../lib/importConfig';
 import { parseInvestigation } from '../lib/investigation';
-import type { Account, AuditEvent, ColumnConfig, Dataset, Distribution, DistributionDetail, DownloadLink, InvestigationResult, MyCopy, Recipient, RecipientPlan } from './types';
+import type { AdminAction, AuditEvent, ColumnConfig, Dataset, Distribution, DistributionDetail, DownloadLink, InvestigationResult, ManageableRole, MyCopy, Recipient, RecipientPlan } from './types';
 import { ApiError, api, apiBlob } from './client';
 import { MOCK_DATASETS, USE_MOCKS, USE_MOCK_AUTH } from '../mocks/data';
 import type { CsvDraft } from '../lib/csv';
@@ -94,6 +94,15 @@ export async function revokeDistribution(id: string): Promise<DistributionDetail
   return api(`${distributionPath(id)}/revoke`, { method: 'POST' });
 }
 
+/** POST /api/distributions/{id}/cancel : abandon d'une distribution encore en attente (200 + détail). */
+export async function cancelDistribution(id: string): Promise<DistributionDetail> {
+  if (USE_MOCKS) {
+    distributions = distributions.filter((d) => d.id !== id);
+    return ok({ id, datasetId: '', datasetName: '', state: 'REVOKED', recipients: [] } as unknown as DistributionDetail);
+  }
+  return api(`${distributionPath(id)}/cancel`, { method: 'POST' });
+}
+
 let recipientProfiles: Recipient[] = [];
 export const listRecipients = (): Promise<Recipient[]> => USE_MOCKS ? ok(recipientProfiles) : api('/recipients');
 export async function registerRecipient(userId: string, purpose: string, validUntil: string): Promise<Recipient> {
@@ -103,6 +112,15 @@ export async function registerRecipient(userId: string, purpose: string, validUn
     return ok(r);
   }
   return api('/recipients', { method: 'POST', body: JSON.stringify({ userId, purpose, validUntil }) });
+}
+
+/** POST /api/recipients/{id}/revoke : révoque l'inscription (200 + destinataire). */
+export async function revokeRecipient(id: string): Promise<Recipient> {
+  if (USE_MOCKS) {
+    recipientProfiles = recipientProfiles.map((r) => r.id === id ? { ...r, status: 'REVOKED' } : r);
+    return ok(recipientProfiles.find((r) => r.id === id) as Recipient);
+  }
+  return api(`/recipients/${encodeURIComponent(id)}/revoke`, { method: 'POST' });
 }
 
 export const listCopies = (): Promise<MyCopy[]> => USE_MOCKS
@@ -133,9 +151,17 @@ export async function submitInvestigation(datasetId: string, file: File): Promis
   return parseInvestigation(body);
 }
 
-export const listAccounts = (): Promise<Account[]> => USE_MOCKS
-  ? ok([{ id: 'a1', email: 'proprietaire@demo.local', role: 'owner', active: true }, { id: 'a2', email: 'gestionnaire@demo.local', role: 'manager', active: false }] as Account[])
-  : api('/admin/accounts');
+/**
+ * POST /api/iam/admin/{action} (scope iam:admin, preuve TOTP de 5 min). Corps : chaînes seulement.
+ * invite {email, role} ; grant/remove {user, role} ; suspend/revoke {user}. 204 sans corps.
+ * Pas de liste de comptes côté serveur : on agit sur l'identifiant communiqué par la personne.
+ */
+export async function adminAction(action: AdminAction, p: { email?: string; user?: string; role?: ManageableRole }): Promise<void> {
+  if (USE_MOCKS) return;
+  const body = action === 'invite' ? { email: p.email, role: p.role }
+    : action === 'grant' || action === 'remove' ? { user: p.user, role: p.role } : { user: p.user };
+  await api(`/iam/admin/${action}`, { method: 'POST', body: JSON.stringify(body) });
+}
 export const AUDIT_PAGE = 50;
 /** `after` : position du dernier événement déjà vu (0 pour le début). */
 export const listAudit = (after = 0): Promise<AuditEvent[]> => USE_MOCKS

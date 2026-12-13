@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { errorMessage } from '../api/client';
-import { listRecipients, registerRecipient } from '../api/services';
+import { listRecipients, registerRecipient, revokeRecipient } from '../api/services';
 import { Status } from '../components/State';
 import { UUID } from '../lib/distribution';
 import { useAsync } from '../lib/useAsync';
@@ -12,6 +12,14 @@ export default function Recipients() {
   const [until, setUntil] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const [revoking, setRevoking] = useState<string | null>(null);
+  async function revoke(id: string) {
+    setError(null); setBusy(true);
+    try { await revokeRecipient(id); setRevoking(null); list.reload(); }
+    catch (err) { setError(errorMessage(err)); }
+    finally { setBusy(false); }
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -42,10 +50,14 @@ export default function Recipients() {
       {list.data && list.data.length > 0 && (
         <div className="scroll">
           <table>
-            <thead><tr><th>E-mail</th><th>Identifiant destinataire</th><th>Finalité</th><th>Fin</th><th>Statut</th></tr></thead>
+            <thead><tr><th>E-mail</th><th>Identifiant destinataire</th><th>Finalité</th><th>Fin</th><th>Statut</th><th>Action</th></tr></thead>
             <tbody>{list.data.map((r) => (
               <tr key={r.id}><th scope="row">{r.email}</th><td><code>{r.id}</code></td><td>{r.purpose}</td>
-                <td>{new Date(r.validUntil).toLocaleDateString('fr-FR')}</td><td>{r.status === 'ACTIVE' ? 'Actif' : 'Révoqué'}</td></tr>
+                <td>{new Date(r.validUntil).toLocaleDateString('fr-FR')}</td><td>{r.status === 'ACTIVE' ? 'Actif' : 'Révoqué'}</td>
+                <td>{r.status === 'ACTIVE' && (revoking === r.id
+                  ? <><button type="button" disabled={busy} onClick={() => void revoke(r.id)}>Confirmer</button>{' '}
+                      <button type="button" onClick={() => setRevoking(null)}>Annuler</button></>
+                  : <button type="button" onClick={() => setRevoking(r.id)}>Révoquer</button>)}</td></tr>
             ))}</tbody>
           </table>
         </div>

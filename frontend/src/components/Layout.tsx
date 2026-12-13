@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import ErrorBoundary from './ErrorBoundary';
 import { useAuth } from '../auth/AuthContext';
-import { NAV, hasAny, roleText } from '../auth/roles';
+import { NAV, canSee, roleText } from '../auth/roles';
 import { USE_MOCKS, USE_MOCK_AUTH } from '../mocks/data';
 
 function useOnline() {
@@ -21,7 +21,7 @@ export default function Layout() {
   const online = useOnline();
   const { pathname } = useLocation();
   if (!user) return null;
-  const items = NAV.filter((n) => hasAny(user, n.roles));
+  const items = NAV.filter((n) => canSee(user, n));
 
   return (
     <div className="shell">

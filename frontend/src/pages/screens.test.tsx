@@ -75,10 +75,22 @@ describe('écrans', () => {
     expect(screen.getByRole('heading', { name: /indéterminé/i })).toBeInTheDocument();
   });
 
-  it('admin et audit : tableaux affichés', async () => {
-    renderAs('admin', <Admin />);
-    expect(await screen.findByText('proprietaire@demo.local')).toBeInTheDocument();
+  it('audit : tableau affiché', async () => {
     renderAs('auditor', <Audit />);
     expect(await screen.findByText('DATASET_IMPORTED')).toBeInTheDocument();
+  });
+
+  it('admin : validation locale avant tout appel, opérations sensibles confirmées', async () => {
+    const user = userEvent.setup();
+    renderAs('admin', <Admin />);
+    await user.click(screen.getByRole('button', { name: /valider/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/e-mail invalide/i);
+    await user.type(screen.getByLabelText(/e-mail/i), 'nouveau@demo.local');
+    await user.click(screen.getByRole('button', { name: /valider/i }));
+    expect(await screen.findByRole('status')).toHaveTextContent(/invitation envoyée/i);
+    await user.selectOptions(screen.getByLabelText(/opération/i), 'suspend');
+    await user.type(screen.getByLabelText(/identifiant du compte/i), '0f8c1a2b-1111-4222-8333-944455556666');
+    await user.click(screen.getByRole('button', { name: /valider/i }));
+    expect(screen.getByRole('button', { name: /confirmer/i })).toBeInTheDocument();
   });
 });
