@@ -1,0 +1,10 @@
+# HSTS derrière une redirection de ports (ex. 443 externe -> 8443 WildFly).
+# Le filtre hsts-header de course/default-host.cli n'est actif que si le port local vaut 443 : sur 8443 il n'envoie rien.
+# Ce script (à lancer APRÈS default-host.cli et add-api.cli, serveur démarré) accepte aussi 8443. Il ne modifie pas les scripts du cours.
+#   jboss-cli --connect --file=ops/wildfly/hsts-behind-proxy.cli
+# Idempotent : write-attribute pose la même valeur à chaque exécution. L'hôte de l'API (<api.name>-host) est traité s'il existe.
+/subsystem=undertow/server=default-server/host=default-host/filter-ref=hsts-header:write-attribute(name=predicate,value="equals(%p,443) or equals(%p,8443)")
+if (outcome == success) of /subsystem=undertow/server=default-server/host=tupletrace-host/filter-ref=hsts-header:read-resource
+    /subsystem=undertow/server=default-server/host=tupletrace-host/filter-ref=hsts-header:write-attribute(name=predicate,value="equals(%p,443) or equals(%p,8443)")
+end-if
+reload
