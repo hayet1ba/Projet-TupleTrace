@@ -274,16 +274,36 @@ public final class AccountApiChecks {
         }
     }
 
+    private static final Map<String, List<String>> DEFAULT_PERMISSIONS = Map.of(
+            "PROPRIETAIRE", List.of("datasets:import", "datasets:protect", "datasets:read", "distributions:validate"),
+            "GESTIONNAIRE", List.of("distributions:prepare", "recipients:manage"),
+            "DESTINATAIRE", List.of("copies:download"),
+            "ENQUETEUR", List.of("investigations:run"),
+            "ADMINISTRATEUR", List.of("iam:admin"),
+            "AUDITEUR", List.of("audit:read", "organizations:read", "private:read"));
+
     private void assertProfile(HttpResponse<String> response, UUID account, UUID organization, String... roles) {
+        var permissions = Arrays.stream(roles).flatMap(role -> DEFAULT_PERMISSIONS.get(role).stream())
+                .distinct().sorted().toList();
+        assertProfile(response, account, organization, List.of(roles), permissions);
+    }
+
+    static void assertProfile(HttpResponse<String> response, UUID account, UUID organization,
+                              List<String> roles, List<String> permissions) {
+        assertEquals(200, response.statusCode());
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow());
         assertTrue(response.headers().firstValue("Content-Type").orElseThrow().startsWith("application/json"));
         try (var reader = Json.createReader(new StringReader(response.body()))) {
             var profile = reader.readObject();
-            assertEquals(Set.of("id", "org", "roles"), profile.keySet());
+            assertEquals(Set.of("id", "org", "roles", "permissions"), profile.keySet());
             assertEquals(account.toString(), profile.getString("id"));
             assertEquals(organization.toString(), profile.getString("org"));
             var expectedRoles = Json.createArrayBuilder();
             for (String role : roles) expectedRoles.add(role);
             assertEquals(expectedRoles.build(), profile.getJsonArray("roles"));
+            var expectedPermissions = Json.createArrayBuilder();
+            permissions.forEach(expectedPermissions::add);
+            assertEquals(expectedPermissions.build(), profile.getJsonArray("permissions"));
         }
     }
 
@@ -409,8 +429,12 @@ public final class AccountApiChecks {
         login(colleagueEmail, colleaguePassword, TotpFactor.code(colleagueSeed, step()), 401);
         update("UPDATE tt.totp_factor SET window_start=now()-interval '5 minutes' WHERE user_id=?", colleague);
         String otherToken = login(colleagueEmail, colleaguePassword, TotpFactor.code(colleagueSeed,step()), 200);
+        update("INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'DESTINATAIRE')",
+                other, colleague);
         assertProfile(request("/auth/me?user=" + user + "&organization=" + org, null, otherToken, 200),
-                colleague, other, "AUDITEUR");
+                colleague, other, "AUDITEUR", "DESTINATAIRE");
+        assertProfile(request("/auth/me?user=" + colleague + "&organization=" + other, null, token, 200),
+                user, org, "AUDITEUR");
         request("/organizations/" + other, null, otherToken, 403);
         request(mine, null, otherToken, 404);
         request("/private", null, null, 401);
