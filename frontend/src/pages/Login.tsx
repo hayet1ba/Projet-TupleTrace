@@ -4,10 +4,12 @@ import { errorMessage } from '../api/client';
 import type { Role } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import { ROLE_LABELS } from '../auth/roles';
+import { useDocumentTitle } from '../lib/routeA11y';
 import { USE_MOCK_AUTH } from '../mocks/data';
 
 export default function Login() {
   const { user, loginMock, startLogin, notice } = useAuth();
+  useDocumentTitle('Connexion');
   const nav = useNavigate();
   const loc = useLocation();
   const [mockRole, setMockRole] = useState<Role>('owner');

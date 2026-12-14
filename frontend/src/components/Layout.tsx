@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import ErrorBoundary from './ErrorBoundary';
 import { useAuth } from '../auth/AuthContext';
 import { NAV, canSee, roleText } from '../auth/roles';
+import { useRouteA11y } from '../lib/routeA11y';
 import { USE_MOCKS, USE_MOCK_AUTH } from '../mocks/data';
 
 function useOnline() {
@@ -20,6 +21,7 @@ export default function Layout() {
   const { user, logout } = useAuth();
   const online = useOnline();
   const { pathname } = useLocation();
+  useRouteA11y(pathname);
   if (!user) return null;
   const items = NAV.filter((n) => canSee(user, n));
 

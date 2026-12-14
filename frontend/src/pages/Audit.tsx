@@ -12,6 +12,7 @@ function AuditPage({ after, onNext }: { after: number; onNext: (position: number
       {data && data.length > 0 && (
         <div className="scroll">
           <table>
+            <caption className="sr">Événements du journal d’audit</caption>
             <thead><tr><th>Position</th><th>Date</th><th>Événement</th><th>Référence</th></tr></thead>
             <tbody>{data.map((e) => (
               <tr key={e.position}><th scope="row">{e.position}</th><td>{new Date(e.occurredAt).toLocaleString('fr-FR')}</td><td>{e.event}</td><td><code>{e.traceId}</code></td></tr>
