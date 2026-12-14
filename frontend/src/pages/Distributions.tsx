@@ -45,6 +45,7 @@ function Board({ canPrepare, canValidate }: { canPrepare: boolean; canValidate: 
       {list.data && list.data.length > 0 && (
         <div className="scroll">
           <table>
+            <caption className="sr">Suivi des distributions</caption>
             <thead><tr><th>Jeu</th><th>Destinataires</th><th>État</th><th>Action</th></tr></thead>
             <tbody>{list.data.map((d: Distribution) => (
               <tr key={d.id}>

@@ -50,6 +50,7 @@ export default function Recipients() {
       {list.data && list.data.length > 0 && (
         <div className="scroll">
           <table>
+            <caption className="sr">Destinataires inscrits</caption>
             <thead><tr><th>E-mail</th><th>Identifiant destinataire</th><th>Finalité</th><th>Fin</th><th>Statut</th><th>Action</th></tr></thead>
             <tbody>{list.data.map((r) => (
               <tr key={r.id}><th scope="row">{r.email}</th><td><code>{r.id}</code></td><td>{r.purpose}</td>

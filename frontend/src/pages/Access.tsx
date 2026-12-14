@@ -3,8 +3,10 @@ import { Link } from 'react-router-dom';
 import { ApiError, errorMessage } from '../api/client';
 import { redeemAccess, requestReset } from '../api/services';
 import { passwordProblem, readLinkToken } from '../lib/linkToken';
+import { useDocumentTitle } from '../lib/routeA11y';
 
 function Shell({ title, children }: { title: string; children: ReactNode }) {
+  useDocumentTitle(title);
   return (
     <main className="login">
       <div className="login-panel">
