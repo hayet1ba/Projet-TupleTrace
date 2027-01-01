@@ -40,13 +40,38 @@ function Set-DevWildFlyEnvironment {
     $allowed = @('SystemRoot','SystemDrive','ComSpec','PATH','PATHEXT','TEMP','TMP','JAVA_HOME',
         'LOCALAPPDATA','APPDATA','USERPROFILE',
         'TT_JDBC_URL','TT_TLS_KEYSTORE','TT_KEY_DIR','TT_DATASET_DIR','TT_PROFILE',
-        'TT_TOKEN_ISSUER','TT_TOKEN_AUDIENCE','TT_OAUTH_CALLBACKS') + @('TT_APP_PASSWORD','TT_KEYSTORE_PASSWORD','TT_DATASET_KEYSTORE_PASSWORD','TT_MARKING_KEYSTORE_PASSWORD','TT_TLS_STORE_PASSWORD')
+        'TT_TOKEN_ISSUER','TT_TOKEN_AUDIENCE','TT_OAUTH_CALLBACKS')
     if ($env:TT_IAM_DELIVERY -eq 'local-outbox') {
         $allowed += @('TT_IAM_DELIVERY','TT_IAM_LINK_ORIGIN','TT_IAM_OUTBOX')
     }
     foreach ($name in $allowed) {
         $value = [Environment]::GetEnvironmentVariable($name,'Process')
         if ($null -ne $value) { $info.EnvironmentVariables[$name] = $value }
+    }
+}
+
+function Invoke-DevWildFlyLaunch {
+    param(
+        [Diagnostics.ProcessStartInfo]$Info, [string]$File, [string]$SigningFile,
+        [switch]$WithRegistry, [switch]$WithReport, [switch]$WithSeal,
+        [scriptblock]$Launch
+    )
+    try {
+        Set-DevWildFlyEnvironment $Info
+        $signing = @(Get-TupleTraceSigningSecrets -WithRegistry:$WithRegistry -WithReport:$WithReport -WithSeal:$WithSeal)
+        if ($signing.Count -and $SigningFile) {
+            # Validate both locations before deserializing either vault.
+            $File = Assert-TupleTraceSecretPath -File $File
+            $SigningFile = Assert-TupleTraceSecretPath -File $SigningFile
+            Read-TupleTraceSecrets -File $File -Names $tupleTraceBaseSecrets -WildFlyProcess $Info
+            Read-TupleTraceSecrets -File $SigningFile -Names $signing -WildFlyProcess $Info
+        } else {
+            Read-TupleTraceSecrets -File $File -Names ($tupleTraceBaseSecrets + $signing) -WildFlyProcess $Info
+        }
+        & $Launch $Info
+    } finally {
+        # The child has its own copy as soon as Process.Start returns.
+        $Info.EnvironmentVariables.Clear()
     }
 }
 

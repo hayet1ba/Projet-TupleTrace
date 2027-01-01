@@ -4,7 +4,11 @@ param(
     [string]$WildFly = 'C:\TupleTrace-local\wildfly-42.0.0.Final',
     [string]$Configuration = "$env:LOCALAPPDATA\TupleTrace\backend-ab",
     [string]$TlsKeyStore = $env:TT_TLS_KEYSTORE,
-    [string]$Archive = $env:TT_DEV_BACKUP_ARCHIVE
+    [string]$Archive = $env:TT_DEV_BACKUP_ARCHIVE,
+    [switch]$WithRegistry,
+    [switch]$WithReport,
+    [switch]$WithSeal,
+    [string]$SigningSecretFile
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -13,11 +17,10 @@ $driver = Join-Path $repo 'db\target\wildfly-driver\postgresql.jar'
 $war = Join-Path $repo 'tupletrace-api\target\tupletrace.war'
 $WildFly = (Resolve-Path -LiteralPath $WildFly).Path
 $cli = Join-Path $WildFly 'bin\jboss-cli.bat'
-$applicationSecrets = @('TT_APP_PASSWORD','TT_KEYSTORE_PASSWORD',
-    'TT_DATASET_KEYSTORE_PASSWORD','TT_MARKING_KEYSTORE_PASSWORD','TT_TLS_STORE_PASSWORD')
+. (Join-Path $PSScriptRoot 'secrets.ps1')
 $operatorSecrets = @('TT_MIGRATION_PASSWORD','POSTGRES_PASSWORD','TT_AUDIT_READER_PASSWORD',
     'PGPASSWORD','PGPASSFILE','TT_AUDIT_JDBC_URL','TT_AUDIT_READER_USER')
-foreach ($name in ($applicationSecrets + $operatorSecrets)) {
+foreach ($name in ($tupleTraceApplicationSecrets + $operatorSecrets)) {
     [Environment]::SetEnvironmentVariable($name, $null, 'Process')
 }
 Get-ChildItem Env: | ForEach-Object {
@@ -26,7 +29,6 @@ Get-ChildItem Env: | ForEach-Object {
     }
 }
 . (Join-Path $PSScriptRoot 'guards.ps1')
-. (Join-Path $PSScriptRoot 'secrets.ps1')
 
 function Invoke-Checked {
     param([string]$Program, [string[]]$Arguments)
@@ -67,8 +69,14 @@ function Start-DevWildFly {
     $info.Arguments = '/d /s /c ""' + $launcher + '" -b 127.0.0.1 -bmanagement 127.0.0.1"'
     $info.UseShellExecute = $false
     $info.WorkingDirectory = $WildFly
-    Set-DevWildFlyEnvironment $info
-    $child = [Diagnostics.Process]::Start($info)
+    $child = Invoke-DevWildFlyLaunch -Info $info -File $secretFile -SigningFile $SigningSecretFile `
+        -WithRegistry:$WithRegistry -WithReport:$WithReport -WithSeal:$WithSeal -Launch {
+            param($startInfo)
+            $deploy = Join-Path $WildFly 'standalone\deployments'
+            Copy-Item -LiteralPath $driver -Destination $deploy
+            Copy-Item -LiteralPath $war -Destination $deploy
+            [Diagnostics.Process]::Start($startInfo)
+        }
     try {
         $child.WaitForExit()
         if ($child.ExitCode -ne 0) { throw 'WildFly exited with an error' }
@@ -113,7 +121,6 @@ try {
             if (!(Test-Path -LiteralPath $war) -or !(Test-Path -LiteralPath $driver)) {
                 throw 'Run Build before Start'
             }
-            Read-TupleTraceSecrets -File $secretFile -Names $applicationSecrets
             if (!$TlsKeyStore -or ![IO.Path]::IsPathRooted($TlsKeyStore) -or
                 !(Test-Path -LiteralPath $TlsKeyStore -PathType Leaf)) {
                 throw 'Provide the existing TLS key store via TT_TLS_KEYSTORE or -TlsKeyStore'
@@ -129,9 +136,6 @@ try {
             }
             $env:TT_PROFILE = 'production'
             if ($env:TT_IAM_DELIVERY -eq 'local-outbox') { $env:TT_PROFILE = 'isolated-development' }
-            $deploy = Join-Path $WildFly 'standalone\deployments'
-            Copy-Item -LiteralPath $driver -Destination $deploy
-            Copy-Item -LiteralPath $war -Destination $deploy
             Start-DevWildFly
         }
         'Pool' {
@@ -154,7 +158,7 @@ try {
     }
 } finally {
     Pop-Location
-    foreach ($name in ($applicationSecrets + $operatorSecrets)) {
+    foreach ($name in ($tupleTraceApplicationSecrets + $operatorSecrets)) {
         [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }
 }
