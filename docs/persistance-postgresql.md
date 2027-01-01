@@ -117,9 +117,13 @@ sh ./mvnw -B -ntp -pl db flyway:migrate flyway:validate
 
 Sur une installation historique, valider sur un silo la migration depuis
 son état réel. Flyway applique uniquement les versions manquantes. Les
-fichiers V1 à V20 conservent leurs checksums. La CI contrôle aussi les
-migrations historiques V1 à V8 entre les deux versions Flyway définies dans
-`ci/check-flyway-upgrade.sh`.
+fichiers V1 à V20 conservent leurs checksums. Dans
+`ci/check-flyway-upgrade.sh`, la CI contrôle les migrations historiques V1 à
+V8 entre les deux versions de Flyway, puis applique V9 à V20 sur la base
+jetable. Elle y enregistre un attribut historiquement accepté avec une
+tolérance infinie et exige le refus de V21 avec le SQLSTATE `23514`.
+Elle compare les données et l'historique Flyway avant et après l'échec,
+puis vérifie l'absence des deux nouvelles contraintes.
 
 Les tests PostgreSQL couvrent les SQLSTATE de contraintes, le retour au
 point de sauvegarde et la relecture via JDBC. Les tests JTA reproduisent

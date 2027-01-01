@@ -165,3 +165,40 @@ SQL
 snapshot > "$tmp/rolled-back"
 cmp -s "$tmp/before" "$tmp/rolled-back" || fail 'Rollback did not restore the original two events and fixture'
 echo 'Flyway upgrade verified: V1-V8, zero reapplications, identical history and data, IAM and audit checks passed.'
+
+stage=v21-historical-fixture
+sh ./mvnw -B -ntp -pl db -Dflyway.target=20 flyway:migrate
+[[ $(sql <<<'SELECT max(version::integer) FROM tt.flyway_schema_history WHERE success') == 20 ]] \
+    || fail 'Expected V20 before creating the historical fixture'
+sql <<'V21_FIXTURE'
+INSERT INTO tt.dataset(id, organization_id, name, created_by)
+SELECT 'b2100000-0000-4000-8000-000000000001', organization_id, 'V21 upgrade fixture', id
+FROM tt.app_user WHERE email = 'upgrade@example.invalid';
+INSERT INTO tt.dataset_schema(organization_id, dataset_id, schema_version)
+SELECT organization_id, id, 1 FROM tt.dataset WHERE id = 'b2100000-0000-4000-8000-000000000001';
+INSERT INTO tt.dataset_attribute(organization_id, dataset_id, schema_version, attribute_id, name,
+                                 data_type, decimal_precision, decimal_scale, role, tolerance, step)
+SELECT organization_id, dataset_id, schema_version, 1, 'historical value',
+       'DECIMAL', 5, 2, 'ELIGIBLE', 'Infinity'::numeric, 0.01
+FROM tt.dataset_schema WHERE dataset_id = 'b2100000-0000-4000-8000-000000000001';
+V21_FIXTURE
+[[ $(sql <<<'SELECT count(*) FROM tt.dataset_attribute WHERE tolerance = $$Infinity$$::numeric') == 1 ]] \
+    || fail 'Expected a persisted V20 row incompatible with V21'
+snapshot > "$tmp/before-v21"
+
+stage=v21-preflight-refusal
+if sh ./mvnw -B -ntp -pl db flyway:migrate > "$tmp/v21-refusal.log" 2>&1; then
+    fail 'V21 accepted incompatible historical metadata'
+fi
+grep -Fq '23514' "$tmp/v21-refusal.log" || fail 'V21 did not report a check violation'
+grep -Fq 'dataset_attribute_finite_marking' "$tmp/v21-refusal.log" || fail 'Unexpected V21 failure'
+snapshot > "$tmp/after-v21"
+cmp -s "$tmp/before-v21" "$tmp/after-v21" || fail 'V21 refusal changed data or Flyway history'
+actual=$(sql <<'SQL'
+SELECT count(*) FROM pg_constraint
+WHERE conrelid = 'tt.dataset_attribute'::regclass
+  AND conname IN ('dataset_attribute_decimal_pair', 'dataset_attribute_finite_marking');
+SQL
+)
+[[ $actual == 0 ]] || fail 'V21 refusal left partially installed constraints'
+echo 'V21 upgrade refusal verified: SQLSTATE 23514, data and Flyway history preserved, no constraints installed.'
