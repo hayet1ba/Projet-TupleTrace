@@ -258,6 +258,33 @@ class PostgresV10DatasetsIT {
     }
 
     @Test
+    void databaseRejectsMetadataThatCannotBeMappedToJava() throws SQLException {
+        try (var db = application()) {
+            UUID id = importDataset(db, orgA, ownerA, "attributs.csv", 1);
+            String insert = """
+                    INSERT INTO tt.dataset_attribute(organization_id,dataset_id,schema_version,attribute_id,
+                        name,data_type,decimal_precision,decimal_scale,role,tolerance,step)
+                    VALUES (?,?,1,4,'reserve',?,?,?,?,?::numeric,?::numeric)
+                    """;
+            expectSqlState(db, "23514", insert, orgA, id, "TEXT", null, 0, "INTERDIT", "0", null);
+            expectSqlState(db, "23514", insert, orgA, id, "INTEGER", 5, null, "INTERDIT", "0", null);
+            expectSqlState(db, "23514", insert, orgA, id, "DECIMAL", 5, null, "INTERDIT", "0", null);
+            for (String nonFinite : List.of("NaN", "Infinity", "-Infinity")) {
+                expectSqlState(db, "23514", insert, orgA, id, "INTEGER", null, null, "ELIGIBLE", nonFinite, "1");
+                expectSqlState(db, "23514", insert, orgA, id, "INTEGER", null, null, "ELIGIBLE", nonFinite, nonFinite);
+            }
+            execute(db, insert, orgA, id, "DECIMAL", 5, 2, "ELIGIBLE", "0.05", "0.01");
+            assertEquals(new BigDecimal("0.01"), datasets.findSchema(db, orgA, id, 1).orElseThrow()
+                    .attributes().getLast().step());
+            db.rollback();
+        }
+        try (var db = application()) {
+            assertEquals("0", scalar(db, "SELECT count(*) FROM tt.dataset WHERE organization_id=? AND name=?",
+                    orgA, "attributs.csv"));
+        }
+    }
+
+    @Test
     void databaseChecksBackUpTheDomainRules() throws SQLException {
         try (var db = application()) {
             UUID id = importDataset(db, orgA, ownerA, "regles.csv", 1);

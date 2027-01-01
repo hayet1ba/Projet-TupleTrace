@@ -5,8 +5,8 @@ import java.util.Objects;
 
 /**
  * Colonne d'un schéma de jeu, telle qu'elle est enregistrée dans tt.dataset_attribute.
- * Les contrôles reprennent les CHECK de V10 : un attribut invalide ne peut pas être construit,
- * et la base refuserait de toute façon de l'enregistrer.
+ * Les contraintes V10 et V21 encadrent les métadonnées persistées. Java
+ * représente la tolérance et le pas avec des BigDecimal finis.
  *
  * @param precision nombre total de chiffres, seulement pour DECIMAL (1 à 18)
  * @param scale     nombre de décimales, seulement pour DECIMAL (0 à precision)

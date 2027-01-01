@@ -11,8 +11,8 @@ import java.util.Objects;
 
 /**
  * Même patron que {@code OAuthTransactions.run} (Chaima), recopié ici car celui-ci est réservé à son
- * paquetage : begin → connexion → travail → commit, et rollback dans le {@code finally} si la
- * transaction est encore ouverte.
+ * paquetage : begin → connexion → travail → commit. Si une transaction échoue,
+ * le nettoyage préserve l'exception qui décrit son issue.
  *
  * <p>La UserTransaction est fournie par {@link DatasetResource}, un EJB en transactions gérées par
  * le bean ({@code @TransactionManagement(BEAN)}) : c'est le seul cas où un EJB a le droit de
@@ -41,10 +41,21 @@ public final class JtaBusinessTransactions implements BusinessTransactions {
                 throw new OutcomeUnknownException(uncertain);
             }
             return result;
-        } finally {
+        } catch (Exception | Error failure) {
+            rollbackAfterFailure(failure);
+            throw failure;
+        }
+    }
+
+    private void rollbackAfterFailure(Throwable failure) {
+        try {
             int status = transaction.getStatus();
             if (status == Status.STATUS_ACTIVE || status == Status.STATUS_MARKED_ROLLBACK) {
                 transaction.rollback();
+            }
+        } catch (Exception | Error cleanupFailure) {
+            if (cleanupFailure != failure) {
+                failure.addSuppressed(cleanupFailure);
             }
         }
     }
