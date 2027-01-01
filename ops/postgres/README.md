@@ -42,7 +42,7 @@ Le script crée la datasource JTA `java:/jdbc/TupleTraceDS` au premier passage e
 
 ## Tests sur base vierge
 
-Utiliser un projet Compose dédié avec un volume neuf et le nom de base réservé `tupletrace_test`. Dans un shell avec les trois secrets de test initialisés, lancer par exemple les commandes suivantes.
+Utiliser un projet Compose dédié avec un volume neuf et le nom de base réservé `tupletrace_test`. Le scénario de rotation appelle `psql`, `keytool` et Python depuis le processus Maven. Rendre ces outils disponibles dans le `PATH` du shell de test. Sous Windows, le scénario recherche `python`. Sous Linux, il recherche `python3`. Dans un shell avec les trois secrets de test initialisés, lancer par exemple les commandes suivantes.
 
 ```bash
 export TT_DATABASE=tupletrace_test TT_DB_PORT=55432
@@ -52,3 +52,7 @@ sh ./mvnw -B -ntp -Ppostgres-it clean verify
 ```
 
 La suite vérifie la version majeure 17, le nom de la base et l'absence de tables dans le schéma avant toute migration. Elle applique les migrations, les valide, puis les rejoue sur la même base. Pour répéter toute la suite, utiliser un nouveau volume de test. Les rapports JUnit sont dans `db/target/failsafe-reports/`. La CI emploie un volume propre au runner puis déploie le pilote et le WAR pour vérifier la connexion et les routes HTTPS.
+
+La [cartographie de persistance et la procédure de migration V21](../../docs/persistance-postgresql.md)
+décrivent les contraintes, la vérification en lecture seule avant mise à niveau
+et les limites des tests JTA.
