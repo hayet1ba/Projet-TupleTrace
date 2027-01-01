@@ -44,15 +44,48 @@ Un fichier temporaire est créé avec les droits `rw-------` sous Linux. Il ne c
 
 ## Rotation de la clé
 
-1. Ajoutez une nouvelle clé `tt-datasets-v2` dans le **même** magasin, avec la même commande `keytool` et le nouvel alias.
-2. Les nouveaux imports utilisent automatiquement la plus grande version présente.
-3. Les anciens fichiers restent lisibles avec `tt-datasets-v1`. Ne supprimez une ancienne clé qu'une fois cette requête revenue à 0 :
+1. Ajoutez une version supérieure dans le **même** magasin, par exemple
+   `tt-datasets-v2`, avec la même commande `keytool` et le nouvel alias.
+   Le chiffrement sélectionne la plus grande version présente. Vérifiez sur
+   toutes les instances qui écrivent que les nouvelles publications utilisent
+   la nouvelle version. Avant de rouvrir les écritures après une restauration,
+   vérifiez également que la version courante attendue est disponible.
+2. Conservez l'ancien alias pour déchiffrer les fichiers historiques. La
+   bascule des nouvelles écritures ne révoque pas l'ancienne clé et ne
+   rechiffre pas les fichiers existants. Le magasin AES de stockage ne
+   consulte aucun statut SQL de révocation par alias. En cas de compromission
+   suspectée, déclenchez la procédure de réponse à incident et interdisez
+   les nouvelles utilisations de la clé concernée. Sa conservation sous
+   contrôle d'accès pour les lectures historiques et son retrait définitif
+   font l'objet de décisions distinctes.
+3. Avant tout retrait définitif, suspendez les écritures et attendez la
+   fin des traitements. Sur la base primaire, vérifiez toutes les
+   organisations avec un compte d'exploitation autorisé. Remplacez `1`
+   par le numéro de l'alias examiné. Comptez les copies avec leur propre
+   `key_version`, dans tous les états de distribution, y compris les
+   copies révoquées encore conservées.
 
    ```sql
-   SELECT count(*) FROM tt.dataset_version WHERE key_version = 1;
+   WITH cible(version) AS (VALUES (1))
+   SELECT 'dataset_version' AS source, count(*) AS nb_references
+   FROM tt.dataset_version v JOIN cible c ON v.key_version = c.version
+   UNION ALL
+   SELECT 'distribution_copy', count(*)
+   FROM tt.distribution_copy d JOIN cible c ON d.key_version = c.version;
    ```
 
-   Le re-chiffrement des anciens fichiers n'est pas encore outillé.
+4. Rapprochez ces résultats de l'inventaire physique ci-dessous et
+   réconciliez les publications dont la transaction est incertaine.
+   Examinez aussi les sauvegardes SQL et leurs fichiers chiffrés associés,
+   les snapshots et les archives conservés. Pour chaque ensemble de
+   restauration, rapprochez les versions de clés de ses métadonnées et
+   du magasin disponible. Consignez le périmètre, les résultats et les
+   contrôles de lecture en silo nécessaires à la restauration.
+5. Autorisez le retrait uniquement si les deux compteurs valent zéro
+   et si aucun fichier ni ensemble de restauration conservé ne dépend
+   de l'alias. Si une lecture est impossible, une référence incertaine
+   ou un ensemble de restauration incomplet, conservez la clé. Le
+   rechiffrement des anciens fichiers n'est pas encore outillé.
 
 ## Clé de marquage (`marking.p12`)
 
@@ -94,23 +127,72 @@ Cette limite suppose **une seule instance de WildFly**. Avec plusieurs instances
 
 Le serveur lit au plus 50 Mio de CSV, plus 16 Kio de configuration, plus 64 Kio d'en-têtes multipart, soit **52 510 720 octets**. `max-post-size` d'Undertow (configuration WildFly, périmètre de Hayet) doit être au moins égal à cette valeur. Sinon, Undertow coupe la requête avant l'application.
 
-## Nettoyage des fichiers orphelins
+## Inventaire en lecture seule
 
-Deux cas peuvent laisser un fichier orphelin :
-- un arrêt brutal pendant un import laisse un `.import-*.tmp` ;
-- une issue de transaction incertaine laisse volontairement un `.ttseg` non référencé, car il est conservé tant qu'on ne sait pas si la base y fait référence.
+**Conserver tous les fichiers pendant l'inventaire.** Le même `TT_DATASET_DIR`
+contient trois catégories de fichiers publiés et des temporaires.
 
-Ces fichiers ne contiennent que du chiffré. Pour les supprimer, travaillez seulement sur des fichiers vieux de plus d'une heure, pour ne jamais toucher un import en cours :
+| Fichier | Référence ou usage | Décision |
+|---|---|---|
+| Original | `tt.dataset_version.storage_ref`, `kind = 'ORIGINAL'` (V10) | Conserver |
+| Version protégée | Même colonne, `kind = 'PROTECTED'`. V12 lie la protection à la version | Conserver |
+| Copie distribuée | `tt.distribution_copy.storage_ref` (V14). `CopyGenerator` publie un UUID propre à la copie | Conserver, y compris après révocation |
+| `.import-<uuid>.tmp` | Écriture en cours ou interrompue, y compris l'extrait chiffré d'une investigation | Conserver à part, quel que soit l'âge |
 
-```sh
-# 1. Fichiers temporaires abandonnés
-find "$TT_DATASET_DIR" -maxdepth 1 -name '.import-*.tmp' -mmin +60 -delete
+1. Vérifier la correspondance entre le répertoire et la base primaire. Suspendre
+   les écrivains sur toutes les instances et attendre la fin des traitements.
+   Relever sans récursion les noms exacts des fichiers ordinaires, y compris
+   les fichiers cachés. Ne suivre aucun lien. Isoler les anomalies pour examen.
+2. Utiliser un compte d'exploitation autorisé à lire **toutes** les organisations
+   des deux tables. Ne filtrer ni par destinataire ni par état de distribution
+   (`PENDING`, `VALIDATED`, `FAILED`, `REVOKED`). La révocation bloque le
+   téléchargement et ne met pas fin à la rétention.
+3. Exécuter la requête ci-dessous en lecture seule sur PostgreSQL 17. Remplacer
+   la ligne fictive par la liste complète des noms, avec `FALSE` au premier
+   passage. Utiliser des paramètres liés pour les noms, sans interpolation
+   de texte provenant du disque. Les deux tables sont lues dans le même instantané.
+   **Abandonner tout classement** si PostgreSQL est indisponible, si le périmètre
+   est incertain, si une lecture échoue ou si un résultat est partiel ou
+   anormalement vide. Ne jamais réutiliser un relevé ancien après une erreur.
 
-# 2. Fichiers .ttseg absents de la base (lecture par un compte d'exploitation)
-psql -At -c "SELECT storage_ref FROM tt.dataset_version" | sort > /tmp/references
-find "$TT_DATASET_DIR" -maxdepth 1 -name '*.ttseg' -mmin +60 -printf '%f\n' | sort > /tmp/fichiers
-comm -13 /tmp/references /tmp/fichiers   # à vérifier avant toute suppression
+```sql
+WITH fichiers(nom, reconcilie) AS (
+    VALUES ('00000000-0000-0000-0000-000000000000.ttseg', FALSE)
+), refs AS (
+    SELECT storage_ref, kind AS origine FROM tt.dataset_version
+    UNION ALL
+    SELECT storage_ref, 'COPY' FROM tt.distribution_copy
+)
+SELECT f.nom, CASE
+    WHEN r.storage_ref IS NOT NULL THEN r.origine
+    WHEN f.nom LIKE '.import-%.tmp' THEN 'TEMPORAIRE'
+    WHEN f.reconcilie IS TRUE AND regexp_like(f.nom,
+        '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.]ttseg$')
+        THEN 'ORPHELIN'
+    ELSE 'A_CONSERVER'
+END AS classement
+FROM fichiers f LEFT JOIN refs r ON r.storage_ref = f.nom
+UNION ALL
+SELECT r.storage_ref, 'MANQUANT'
+FROM refs r WHERE NOT EXISTS (SELECT 1 FROM fichiers f WHERE f.nom = r.storage_ref);
 ```
+
+4. Une référence prime toujours. Signaler toute référence sans fichier
+   (`MANQUANT`) ou affectation multiple et vérifier la cohérence de la sauvegarde
+   avant de poursuivre. Un fichier sans référence reste `A_CONSERVER`.
+   L'import, la protection et la validation peuvent publier avant le commit.
+   En cas de `OutcomeUnknownException` ou de `OUTCOME_UNKNOWN`, rapprocher
+   l'opération, l'audit, l'état final en base et la récupération transactionnelle.
+   Si le fichier ne peut pas être rattaché avec certitude, le conserver.
+5. Répéter les deux relevés sans écritures. Passer à `TRUE` **uniquement**
+   pour un nom canonique toujours absent des deux tables dont la publication
+   abandonnée est démontrée et toute transaction résolue. `ORPHELIN` est un
+   constat à consigner, sans autorisation de suppression. Ni l'âge ni un
+   échec de téléchargement ne constituent cette preuve.
+
+Le traitement existant `OrphanCleanup` au démarrage vise les temporaires
+de plus de 15 minutes et suppose une instance unique. Il ne traite aucun
+`.ttseg`. Ne pas redémarrer pour réaliser l'inventaire.
 
 ## Journal
 

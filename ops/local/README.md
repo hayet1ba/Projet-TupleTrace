@@ -1,9 +1,6 @@
 # TupleTrace local dans VS Code
 
-Ouvrir la copie de développement contenant les outils du bloc D/E, puis
-confirmer son HEAD et son état Git. Si ce lot est encore sous forme de patch,
-sa présence dans la copie choisie doit être vérifiée avant de lancer les tâches. Le
-worktree est distinct de la copie principale et de toute qualification. Copier
+Ouvrir le dépôt de travail, puis confirmer son HEAD et son état Git. Copier
 les entrées de `vscode-tasks.example.json` dans les Tasks utilisateur ou dans les
 Tasks locales VS Code en conservant les tâches existantes. Pour la tâche Start,
 hériter de `TT_TLS_KEYSTORE`, `TT_TOKEN_ISSUER`, `TT_TOKEN_AUDIENCE` et
@@ -15,13 +12,13 @@ Vérifier la politique de scripts de la session VS Code avec
 l'exécution des tâches PowerShell exige une politique approuvée par
 l'opérateur du poste. Les tâches ne changent pas cette politique.
 
-## Secrets et remise en route
+## Secrets du lanceur
 
-Vérifier les ACL du répertoire de configuration et de ses sous-répertoires.
-Réserver l'accès aux identités Windows de l'utilisateur et de l'opérateur
-autorisé. Stocker les mots de passe connus du volume et des magasins existants
+Préparer un répertoire privé pour le compte Windows qui utilise le coffre.
+Stocker les mots de passe connus du volume et des magasins existants
 dans un fichier CLIXML Windows protégé par DPAPI, hors dépôt. Cette commande
-crée un fichier exclusif et demande chaque mot de passe sans écho.
+crée un fichier exclusif et demande chaque mot de passe sans écho. Exécuter
+l'initialisation suivante uniquement pour un **nouveau** coffre principal.
 
 ```powershell
 . .\ops\local\secrets.ps1
@@ -34,6 +31,148 @@ DPAPI lie le fichier au compte Windows et à la machine. Conserver la sauvegarde
 de référence des secrets dans un coffre indépendant. Utiliser des tâches
 distinctes pour limiter les secrets hérités par Java. Docker et les identités
 d'administration locales doivent rester de confiance.
+
+### Contrôle des coffres DPAPI sous Windows PowerShell 5.1
+
+Le lecteur commun contrôle le coffre principal, le fichier complémentaire
+et le coffre des tâches planifiées. Pour deux coffres, Start vérifie les deux
+chemins avant le premier import, puis le lecteur répète le contrôle avant
+chaque import. Sans option de signature, le fichier complémentaire est ignoré.
+
+- Utiliser un chemin absolu avec lettre de lecteur et barres inverses sur un
+  volume NTFS fixe local, hors du dépôt. La résolution du volume par CIM
+  (`Win32_Volume`) doit être disponible sous l'identité d'exécution. Les chemins
+  relatifs, UNC, lecteurs réseau, périphériques, flux alternatifs, segments
+  `.` ou `..` et noms contenant `~` sont refusés. Les noms réservés incluent
+  `CONIN$` et `CONOUT$`, même avec extension et quelle que soit la casse.
+  Le chemin est normalisé.
+  Le lecteur refuse les points de réanalyse du volume au fichier, y compris
+  les jonctions, ainsi que les liens signalés par le fournisseur de fichiers.
+- Seul le SID courant est accepté comme propriétaire du fichier. Chaque
+  répertoire, de la racine du volume au parent inclus, doit appartenir au
+  SID courant, à SYSTEM (`S-1-5-18`) ou aux administrateurs locaux
+  (`S-1-5-32-544`). Seuls ces trois SID sont approuvés pour les droits
+  sensibles. Ces droits ne confèrent pas le contexte DPAPI de l'utilisateur.
+- TrustedInstaller est admis comme propriétaire uniquement sur la racine
+  du volume Windows contrôlée comme ancêtre. Le lecteur déduit la racine
+  du répertoire système renvoyé par Windows et traduit
+  `NT SERVICE\TrustedInstaller` en SID. Le résultat doit correspondre au SID
+  attendu `S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464`.
+  Une résolution impossible bloque l'exception. Les autres racines, les
+  répertoires intermédiaires, le parent direct et les coffres restent
+  soumis aux trois SID définis ci-dessus selon leur rôle. Les règles
+  d'autorisation des ACE et les contrôles du chemin continuent à
+  s'appliquer à la racine système. Ne pas changer le propriétaire d'un
+  répertoire système pour satisfaire le contrôle.
+- Le contrôle examine les autorisations explicites et héritées. Il refuse
+  notamment la lecture du contenu ou l'écriture par un tiers, la création
+  ou la suppression dans le parent et les droits de substitution, changement
+  de permissions ou de propriétaire sur le chemin. Les autorisations du
+  parent transmissibles au fichier sont vérifiées, y compris celles qui
+  s'appliquent uniquement par héritage. CREATOR OWNER est admis dans ce
+  dernier cas sous réserve du contrôle du propriétaire après création.
+- Le contrôle est conservateur. Il ne calcule pas les droits effectifs
+  complets de Windows. Une autorisation sensible reste bloquante même avec
+  une règle de refus. Une ACL illisible, non canonique ou non interprétable
+  bloque l'opération. EFS reste réservé aux exigences de sauvegarde.
+
+Pendant l'initialisation, le répertoire et l'absence de la cible sont
+vérifiés avant la saisie et avant l'export exclusif. Le fichier créé est
+ensuite contrôlé. En cas de refus, arrêter l'utilisation et faire vérifier
+le chemin, le compte et les ACL par l'opérateur. Même après un échec du
+contrôle final, le script ne supprime rien, ne réécrit aucun coffre et ne
+change ni propriétaire ni permissions. Les contrôles par chemin laissent
+une fenêtre de substitution concurrente entre vérification et ouverture
+(TOCTOU). La validation ne garantit pas que le même objet sera ouvert.
+Éviter toute modification concurrente du chemin et de ses permissions.
+
+Les tâches Checkpoint et Purge utilisent le jeton interactif de l'opérateur
+à privilèges minimaux. Choisir le compte qui possède le coffre et peut en
+déchiffrer les entrées sur cette machine. Le format CLIXML historique est
+conservé. Un emplacement historique non conforme sera refusé.
+
+### Environnement des tâches planifiées
+
+Avant tout appel externe, `scheduled.ps1` retire du processus les huit
+secrets applicatifs `TT_APP_PASSWORD`, `TT_KEYSTORE_PASSWORD`,
+`TT_DATASET_KEYSTORE_PASSWORD`, `TT_MARKING_KEYSTORE_PASSWORD`,
+`TT_TLS_STORE_PASSWORD`, `TT_REGISTRY_KEYSTORE_PASSWORD`,
+`TT_REPORT_KEYSTORE_PASSWORD` et `TT_SEAL_KEYSTORE_PASSWORD`.
+Il retire aussi `POSTGRES_PASSWORD`, `TT_MIGRATION_PASSWORD`,
+`TT_AUDIT_READER_PASSWORD`, `PGPASSWORD` et toutes les variables dont le
+nom commence par `PG` ou `DOCKER_`.
+
+Checkpoint charge `TT_AUDIT_READER_PASSWORD`. Purge charge
+`TT_MIGRATION_PASSWORD`, le transmet à libpq par `PGPASSWORD` et retire
+aussitôt la variable d'origine. Health ne charge aucun secret depuis le
+coffre. Le bloc de nettoyage retire les valeurs du catalogue nommé.
+
+Les autres variables du parent peuvent être héritées par les commandes
+externes, par exemple `PATH`, `JAVA_HOME`, `JAVA_TOOL_OPTIONS` ou
+`TT_ELYTRON_STORE_PASSWORD` si elle est présente. Utiliser une session
+opérateur dépourvue de secrets et d'options d'exécution sans rapport avec
+la tâche. Ce nettoyage porte sur le catalogue connu. Pour WildFly,
+`guards.ps1` reconstruit l'environnement enfant sur liste blanche.
+
+### Sélection des secrets pour Start
+
+| Variable | Usage | Quand la fournir |
+|---|---|---|
+| `TT_APP_PASSWORD` | Datasource `tt_app` | Obligatoire |
+| `TT_TLS_STORE_PASSWORD` | Magasin TLS local | Obligatoire |
+| `TT_KEYSTORE_PASSWORD` | PASETO et TOTP | Obligatoire |
+| `TT_DATASET_KEYSTORE_PASSWORD` | `datasets.p12` | Obligatoire pour ce lanceur |
+| `TT_MARKING_KEYSTORE_PASSWORD` | `marking.p12` | Obligatoire pour ce lanceur |
+| `TT_REGISTRY_KEYSTORE_PASSWORD` | Signature du registre ou vérification en investigation | `-WithRegistry` ou `-WithReport` |
+| `TT_REPORT_KEYSTORE_PASSWORD` | Signature des rapports | `-WithReport` |
+| `TT_SEAL_KEYSTORE_PASSWORD` | Protection avec clé SEAL active ou vérification d'un sceau retrouvé | `-WithSeal` |
+
+Sans option, le coffre historique suffit pour les cinq secrets de base.
+Ajouter les options aux arguments de la tâche Start selon les usages prévus.
+Le lanceur ne consulte pas le catalogue SQL des clés. Prévoir les magasins
+`<store_alias>.p12` correspondants dans `TT_KEY_DIR`. Omettre une option
+nécessaire peut rendre l'opération indisponible (503). Avec l'option, une
+entrée manquante ou invalide bloque Start avant toute copie de déploiement.
+Le lanceur ne vérifie pas les mots de passe contre les magasins.
+
+Par défaut, les entrées sélectionnées sont lues dans `secrets.clixml`.
+Pour préserver un coffre existant, ouvrir une session dédiée et créer **un
+autre fichier** sous les mêmes ACL. Exemple pour les investigations sans
+sceau, avec `$configuration` défini comme plus haut.
+
+```powershell
+. .\ops\local\secrets.ps1
+$signing = Join-Path $configuration 'signing.clixml'
+Read-TupleTraceSecrets -File $signing -Initialize -Names TT_REGISTRY_KEYSTORE_PASSWORD,TT_REPORT_KEYSTORE_PASSWORD
+```
+
+Passer `-WithReport -SigningSecretFile <chemin-absolu-du-coffre-complémentaire>`
+à Start. Si le sceau est nécessaire, inclure aussi `TT_SEAL_KEYSTORE_PASSWORD`
+à la création et ajouter `-WithSeal` au lancement. Le fichier complémentaire
+fournit toutes les entrées de signature demandées. Le coffre principal reste
+inchangé. Toute initialisation refuse un chemin existant et conserve
+`Export-Clixml -NoClobber`.
+
+Start reconstruit l'environnement du processus enfant sur liste blanche.
+Les valeurs sélectionnées passent directement dans `ProcessStartInfo` pour
+`cmd.exe` puis `standalone.bat` et sa JVM. Elles restent disponibles dans
+cet arbre de processus. Le lanceur libère les BSTR et vide sa copie de
+l'environnement dès la création du processus ou en cas d'échec. Ne jamais
+mettre de mot de passe dans les arguments, les tâches, les journaux ou les
+variables Windows persistantes. Les secrets opérateurs (`POSTGRES_PASSWORD`,
+`TT_MIGRATION_PASSWORD`, `TT_AUDIT_READER_PASSWORD`, paramètres libpq)
+restent exclus, même présents dans le coffre ou la session. Le Credential
+Store Elytron de laboratoire reste hors de ce profil.
+
+Le contrôle `check-guards.ps1 -InMemory` (processus de test sous `RemoteSigned`)
+a couvert C1-T01 à C1-T10 et D01-T01 à D01-T35 sous Windows avec des
+SecureString fictifs et une sérialisation DPAPI en mémoire. Les volumes,
+fichiers, ACL, accès CLIXML et lancements sont simulés. Les archives sur
+disque sont exclues. Qualifier séparément sur un poste isolé la visibilité
+CIM, les ACL et leur héritage NTFS, les liens, la création concurrente,
+les tâches réelles et le démarrage JVM.
+
+## Remise en route
 
 1. Ouvrir Docker Desktop. Confirmer le projet et le volume sans examiner le
    tableau d'environnement du conteneur. Un conteneur arrêté peut être relancé
@@ -75,16 +214,16 @@ le volume, le conteneur et les magasins précédents.
    Vérifier le nom et le volume créés et la liaison à la boucle locale.
 3. Préparer un répertoire standalone séparé, des ports WildFly libres et des
    magasins exclusivement neufs. Préparer Flyway sur l'URL locale exacte de
-   la nouvelle base, appliquer V1–V13 puis valider. Déployer, tester TLS et le
+   la nouvelle base, appliquer les migrations V1 à V20 de `db/migration`
+   puis exécuter `flyway:validate`. Déployer, tester TLS et le
    pool, et qualifier une sauvegarde/restauration avant usage.
 4. Adapter et requalifier les gardes du lanceur pour ce profil dans une revue
    distincte. Le lanceur livré reste limité à l'instance historique. Les
    bases sur 55432 et 55433 gardent leur usage de qualification.
 
-Avant Start, placer le magasin de marquage distinct marking.p12 dans
-TT_KEY_DIR et fournir TT_MARKING_KEYSTORE_PASSWORD via le coffre DPAPI. Le
-lanceur vérifie la présence du fichier et transmet ce mot de passe uniquement
-au processus WildFly. Préserver les alias tt-marking-vN référencés. Voir le
+Avant Start, placer le magasin de marquage distinct `marking.p12` dans
+`TT_KEY_DIR`. Le lanceur vérifie la présence du fichier.
+Préserver les alias tt-marking-vN référencés. Voir le
 contrat d'exploitation métier dans ../datasets/README.md.
 
 ## Comptes et transport

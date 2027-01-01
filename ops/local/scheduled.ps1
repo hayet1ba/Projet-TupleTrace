@@ -12,8 +12,7 @@ if (!$configPath -or $configPath.StartsWith($repo + '\',[StringComparison]::Ordi
 $settings = Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json
 . (Join-Path $PSScriptRoot 'secrets.ps1')
 . (Join-Path $PSScriptRoot 'guards.ps1')
-$secrets = @('POSTGRES_PASSWORD','TT_MIGRATION_PASSWORD','TT_APP_PASSWORD','TT_KEYSTORE_PASSWORD',
-    'TT_DATASET_KEYSTORE_PASSWORD','TT_TLS_STORE_PASSWORD','TT_AUDIT_READER_PASSWORD','PGPASSWORD')
+$secrets = $tupleTraceApplicationSecrets + @('POSTGRES_PASSWORD','TT_MIGRATION_PASSWORD','TT_AUDIT_READER_PASSWORD','PGPASSWORD')
 foreach ($name in $secrets) { [Environment]::SetEnvironmentVariable($name,$null,'Process') }
 Get-ChildItem Env: | ForEach-Object {
     if ($_.Name -match '^(PG|DOCKER_)') { [Environment]::SetEnvironmentVariable($_.Name,$null,'Process') }

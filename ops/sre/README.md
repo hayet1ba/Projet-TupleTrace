@@ -58,16 +58,19 @@ Le lanceur VS Code de l'instance historique conserve sa configuration
 existante jusqu'à une activation explicitement approuvée. Tester les références `credential-reference={store=...,alias=...}` du
 DataSource, du keystore/key-manager TLS et de la session Mail sur une instance
 isolée. Supprimer une ancienne référence seulement après validation du nouveau
-secret. L'application lit encore les mots de passe PKCS#12 TOTP, PASETO et
-datasets via son environnement. Leur migration et l'import des clés privées
+secret. L'application lit encore les mots de passe PKCS#12 TOTP, PASETO,
+datasets, marquage, registre, rapports et sceau via son environnement.
+Voir les [options du lanceur local](../local/README.md#sélection-des-secrets-pour-start).
+Leur migration et l'import des clés privées
 existantes exigent une qualification de compatibilité séparée.
 
 Les magasins datasets.p12 et marking.p12 ont des usages et mots de passe
 distincts. Dans une fenêtre sans écritures, associer à la sauvegarde SQL
 une copie cohérente de TT_DATASET_DIR et un inventaire des versions
-référencées par tt.dataset_version.key_version et
-tt.dataset_protection.marking_key_version. Inclure les versions ORIGINAL
-et PROTECTED renvoyées par storage_ref. Sauvegarder séparément les magasins
+référencées par `tt.dataset_version.key_version`,
+`tt.dataset_protection.marking_key_version` et les colonnes `key_version`
+et `marking_key_version` de `tt.distribution_copy`. Inclure les versions ORIGINAL
+et PROTECTED et toutes les copies, même révoquées. Sauvegarder séparément les magasins
 et leurs secrets, puis vérifier les référentiels et le déchiffrement sur
 un silo de restauration. Conserver tout alias tt-datasets-vN ou
 tt-marking-vN encore référencé. Le script manage.py ne tourne que les clés
@@ -91,8 +94,10 @@ Choisir le compte opérateur local qui peut déchiffrer le coffre DPAPI et
 renseigner une date ISO avec décalage horaire. Importer puis activer les tâches
 uniquement après validation de l'opérateur. Elles n'exécutent qu'une instance
 à la fois. Checkpoint tourne toutes les cinq minutes, Purge et Health toutes
-les minutes. Le lanceur PowerShell injecte seulement le secret nécessaire à
-l'action. Health combine HTTPS vérifié et pg_isready, sans secret.
+les minutes. Chaque tâche charge depuis le coffre le secret prévu pour
+son action. Health combine HTTPS vérifié et pg_isready sans lire le coffre.
+Les commandes externes peuvent hériter d'autres variables de la session
+opérateur. Voir le [nettoyage de l'environnement des tâches](../local/README.md#environnement-des-tâches-planifiées).
 La purge utilise psql et le rôle tt_migrator. V11 n'autorise cette fonction
 invoker qu'au migrateur. Garder son secret hors WildFly. Superviser les lots
 pleins et les échecs répétés.
@@ -112,6 +117,22 @@ Utiliser un rôle SQL lecteur et des ACL distinctes pour clés, reçus et
 données. Le mode historique --output peut servir avec un --previous épinglé.
 
 ## Sauvegarde, reprise et qualification
+
+À la sauvegarde et en silo de restauration, appliquer
+l'[inventaire en lecture seule](../datasets/README.md#inventaire-en-lecture-seule).
+Rapprocher les noms physiques de **toutes** les références
+`tt.dataset_version.storage_ref` et `tt.distribution_copy.storage_ref` dans
+le même instantané. Signaler les fichiers manquants. Conserver les temporaires,
+les copies révoquées et toute publication dont le commit est incertain.
+Suspendre le classement si une lecture échoue, si la base est indisponible
+ou si la visibilité est partielle. Aucune suppression ne découle du classement.
+
+Le test `python -B -m unittest discover -s ops/sre -p test_inventory.py`
+exerce la requête documentaire avec des noms fictifs et SQLite en mémoire.
+Les cas C2-T01 à C2-T08 et le contrôle des noms inconnus et fichiers manquants
+ont été exécutés. L'indisponibilité est simulée en détachant le schéma.
+Les droits PostgreSQL, le système de fichiers et la réconciliation des
+transactions restent à vérifier sur un silo dédié.
 
 Avec les utilitaires PostgreSQL 17 et un fichier de mot de passe protégé,
 utiliser la tâche Backup sur le poste Windows. Le format custom ne chiffre pas
