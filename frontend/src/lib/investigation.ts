@@ -25,6 +25,24 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : und
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 
+/** Transforme les champs connus d'un objet du rapport en paires « libellé, valeur » ; un champ absent est ignoré. */
+function rows(o: Record<string, unknown> | undefined, labels: Record<string, string>): [string, string][] {
+  return Object.entries(labels).flatMap(([key, label]): [string, string][] => {
+    const v = o?.[key];
+    if (typeof v === 'boolean') return [[label, v ? 'oui' : 'non']];
+    return typeof v === 'string' || typeof v === 'number' ? [[label, String(v)]] : [];
+  });
+}
+const SEAL_FIELDS = {
+  sealedAt: 'Scellé le', datasetId: 'Jeu inscrit dans le sceau', keyId: 'Clé du sceau',
+  signatureVerified: 'Signature vérifiée', publicKeyMatchesCertificate: 'Clé conforme au certificat',
+  datasetMatches: 'Même jeu que la base', organizationMatches: 'Même organisation', originalMatches: 'Même original (SHA-256)',
+};
+const REGISTRY_FIELDS = {
+  sequenceNo: 'Numéro d’entrée', entryHash: 'Empreinte de l’entrée', contentSha256: 'SHA-256 du contenu',
+  signingKeyId: 'Clé de signature', corrected: 'Entrée corrigée',
+};
+
 /**
  * Lit la réponse 200 de POST /api/investigations/{id}. Tolérant : un champ absent ou inattendu ne fait jamais planter
  * l'écran, et une conclusion inconnue devient INDETERMINATE (jamais un verdict positif par défaut).
@@ -50,7 +68,7 @@ export function parseInvestigation(body: unknown): InvestigationResult {
   const sealRaw = isObj(report.seal) ? report.seal : undefined;
   const sealContent = sealRaw && isObj(sealRaw.content) ? sealRaw.content : undefined;
   const seal = sealRaw && str(sealRaw.status)
-    ? { status: sealRaw.status as string, consistent: sealContent && typeof sealContent.consistent === 'boolean' ? sealContent.consistent : null }
+    ? { status: sealRaw.status as string, consistent: sealContent && typeof sealContent.consistent === 'boolean' ? sealContent.consistent : null, details: rows(sealContent, SEAL_FIELDS) }
     : undefined;
 
   return {
@@ -61,6 +79,7 @@ export function parseInvestigation(body: unknown): InvestigationResult {
     n: num(shown?.n), k: num(shown?.k), pValue: num(shown?.pValue),
     threshold: num(detection.correctedThreshold),
     copy, seal,
+    registry: copy ? rows(registry, REGISTRY_FIELDS) : [],
     limits: strings(report.limits),
     signed: body,
   };

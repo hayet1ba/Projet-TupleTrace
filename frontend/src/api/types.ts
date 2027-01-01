@@ -78,7 +78,9 @@ export interface InvestigationResult {
   reasons?: string[];
   /** Copie attribuée : seulement pour COPY_IDENTIFIED. Un indice technique, pas une preuve de responsabilité. */
   copy?: { recipientUserId: string; distributionId: string; signatureVerified: boolean };
-  seal?: { status: string; consistent: boolean | null };
+  seal?: { status: string; consistent: boolean | null; details: [string, string][] };
+  /** Entrée du registre signé de la copie attribuée, à comparer au sceau (BF-STG-02). */
+  registry?: [string, string][];
   limits?: string[];
   /** Réponse complète du serveur (rapport + signature) : gardée en mémoire pour l'export, jamais stockée. */
   signed?: unknown;

@@ -30,7 +30,7 @@ describe('lecture de la réponse d’enquête', () => {
     expect(r.verdict).toBe('COPY_IDENTIFIED');
     expect([r.n, r.k, r.pValue, r.threshold]).toEqual([120, 120, 7.5e-37, 5e-7]);
     expect(r.copy).toEqual({ recipientUserId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', distributionId: 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee', signatureVerified: true });
-    expect(r.seal).toEqual({ status: 'RECOVERED', consistent: true });
+    expect(r.seal).toMatchObject({ status: 'RECOVERED', consistent: true });
     expect(r.limits).toHaveLength(1);
   });
 

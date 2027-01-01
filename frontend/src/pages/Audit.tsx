@@ -5,15 +5,20 @@ import { useAsync } from '../lib/useAsync';
 
 function AuditPage({ after, onNext }: { after: number; onNext: (position: number) => void }) {
   const { data, error, loading } = useAsync(() => listAudit(after));
+  const [filter, setFilter] = useState('');
+  const shown = data?.filter((e) => e.event.toLowerCase().includes(filter.trim().toLowerCase()));
   return (
     <>
+      <label>Filtrer cette page par événement
+        <input type="search" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      </label>
       <Status loading={loading} error={error} />
       {data && data.length === 0 && <p>Aucun événement à afficher.</p>}
       {data && data.length > 0 && (
         <div className="scroll">
           <table>
             <thead><tr><th>Position</th><th>Date</th><th>Événement</th><th>Référence</th></tr></thead>
-            <tbody>{data.map((e) => (
+            <tbody>{shown!.map((e) => (
               <tr key={e.position}><th scope="row">{e.position}</th><td>{new Date(e.occurredAt).toLocaleString('fr-FR')}</td><td>{e.event}</td><td><code>{e.traceId}</code></td></tr>
             ))}</tbody>
           </table>

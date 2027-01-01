@@ -8,6 +8,16 @@ export const VERDICTS: Record<Verdict, { label: string; cls: string; icon: strin
   NO_MARK: { label: 'Aucune marque détectée', cls: 'neutral', icon: '–', meaning: 'Aucune marque du propriétaire n’a été trouvée dans l’extrait.' },
 };
 
+function Fields({ title, items }: { title: string; items?: [string, string][] }) {
+  if (!items?.length) return null;
+  return (
+    <>
+      <h3>{title}</h3>
+      <dl>{items.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    </>
+  );
+}
+
 export default function VerdictCard({ r }: { r: InvestigationResult }) {
   const v = VERDICTS[r.verdict];
   return (
@@ -33,6 +43,8 @@ export default function VerdictCard({ r }: { r: InvestigationResult }) {
       {r.seal && (
         <p>{sealText(r.seal.status)}{r.seal.consistent === false && ' — attention : le sceau est incohérent avec la base.'}</p>
       )}
+      <Fields title="Métadonnées du sceau" items={r.seal?.details} />
+      <Fields title="Entrée du registre" items={r.registry} />
       {r.limits && r.limits.length > 0 && (
         <details>
           <summary>Limites de cette analyse</summary>
