@@ -276,4 +276,31 @@ class OAuthBoundaryTest {
         for (String origin : List.of("null","https://app.invalid","http://app.invalid:8443","https://app.invalid.evil:8443"))
             assertFalse(registry.acceptsOrigin(origin));
     }
+
+    @Test
+    void localTokensAndUnknownScopesHaveNoFallbackRoute() {
+        assertTrue(AccountAuthentication.scopeAllows(null, "GET", "/api/private"));
+        assertTrue(AccountAuthentication.scopeAllows(null, "POST", "/api/auth/logout"));
+        assertFalse(AccountAuthentication.scopeAllows(null, "POST", "/api/private"));
+        assertFalse(AccountAuthentication.scopeAllows(null, "GET", "/api/unknown"));
+        assertFalse(AccountAuthentication.scopeAllows(null, "GET", "/api/auth/me/extra"));
+        assertFalse(AccountAuthentication.scopeAllows("unknown", "POST", "/api/auth/logout"));
+    }
+
+    @Test
+    void administrativePermissionAloneDoesNotConferTheStatutoryRole() {
+        var user = UUID.randomUUID();
+        var org = UUID.randomUUID();
+        var now = java.time.Instant.now();
+        var proof = new tn.supcom.tupletrace.security.TotpFactor.Proof(UUID.randomUUID(), now, false);
+        var token = new tn.supcom.tupletrace.security.AccessTokens.Identity(user, UUID.randomUUID(),
+                now.plusSeconds(600), org, proof, "iam:admin");
+        for (var groups : Set.of(Set.of("perm:iam:admin"), Set.of("ADMINISTRATEUR"),
+                Set.of("ADMINISTRATEUR", "perm:iam:admin"))) {
+            var member = new AccountDirectory.Membership(user, org, "fixture", true, proof.factor(), true, groups);
+            String path = "/api/iam/admin/grant";
+            assertEquals(groups.size() == 2, AuthorizationService.allows(token, member, "POST", path, now));
+            assertFalse(AuthorizationService.allows(token, member, "POST", path, now.plusSeconds(301)));
+        }
+    }
 }

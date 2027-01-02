@@ -127,6 +127,11 @@ public final class AccessTokens {
     }
 
     private static void requireCurrent(Connection connection, Identity identity) throws SQLException {
+        if (!isCurrent(connection, identity)) throw TokenProfile.invalid();
+    }
+
+    /** Recheck persistence for a previously verified identity. Does not authenticate a bearer. */
+    public static boolean isCurrent(Connection connection, Identity identity) throws SQLException {
         var proof = identity.proof();
         try (var query = connection.prepareStatement("SELECT tt.iam_token_current(?,?,?,?::timestamptz,?,?,?::timestamptz,?)")) {
             query.setObject(1, identity.tokenId());
@@ -138,7 +143,7 @@ public final class AccessTokens {
             query.setTimestamp(7, proof == null ? null : Timestamp.from(proof.time()));
             query.setBoolean(8, proof != null && proof.recovered());
             try (var rows = query.executeQuery()) {
-                if (!rows.next() || !rows.getBoolean(1)) throw TokenProfile.invalid();
+                return rows.next() && rows.getBoolean(1);
             }
         }
     }

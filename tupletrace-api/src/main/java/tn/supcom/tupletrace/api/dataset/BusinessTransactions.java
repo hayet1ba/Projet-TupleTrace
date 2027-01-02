@@ -9,6 +9,8 @@ import java.sql.Connection;
  */
 public interface BusinessTransactions {
 
+    final class Denied extends RuntimeException {}
+
     @FunctionalInterface
     interface Work<T> {
         T run(Connection connection) throws Exception;

@@ -1,5 +1,6 @@
 package tn.supcom.tupletrace.api.distribution;
 
+import tn.supcom.tupletrace.security.AccessTokens;
 import jakarta.annotation.Resource;
 import jakarta.annotation.security.DenyAll;
 import jakarta.annotation.security.RolesAllowed;
@@ -54,8 +55,8 @@ public class CopyResource {
     @Resource(lookup = "java:/jdbc/TupleTraceDS") DataSource database;
     @Inject CopyStorage storage;
 
-    private BusinessTransactions transactions() {
-        return new JtaBusinessTransactions(transaction, database);
+    private BusinessTransactions transactions(AccessTokens.Identity who) {
+        return new JtaBusinessTransactions(transaction, database, who);
     }
 
     private CopyService copies() {
@@ -74,7 +75,7 @@ public class CopyResource {
             return Responses.refusal(400);
         }
         try {
-            return Responses.ok(200, DistributionJson.copies(copies().list(transactions(), who)));
+            return Responses.ok(200, DistributionJson.copies(copies().list(transactions(who), who)));
         } catch (DistributionException refused) {
             return Responses.refusal(refused, request);
         }
@@ -98,7 +99,7 @@ public class CopyResource {
             return Responses.refusal(404);
         }
         try {
-            var link = copies().createLink(transactions(), who, RequestCorrelation.current(request), copyId.get(),
+            var link = copies().createLink(transactions(who), who, RequestCorrelation.current(request), copyId.get(),
                     contentType, body);
             return Responses.ok(201, DistributionJson.link(link));
         } catch (DistributionException refused) {
@@ -119,7 +120,7 @@ public class CopyResource {
             return Responses.refusal(400);
         }
         try {
-            var delivery = copies().download(transactions(), who, RequestCorrelation.current(request),
+            var delivery = copies().download(transactions(who), who, RequestCorrelation.current(request),
                     Responses.id(id), singleHeader(request, TOKEN_HEADER).orElse(null));
             return attachment(delivery);
         } catch (DistributionException refused) {

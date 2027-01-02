@@ -6,6 +6,8 @@ import jakarta.transaction.Status;
 import jakarta.transaction.SystemException;
 import jakarta.transaction.UserTransaction;
 
+import tn.supcom.tupletrace.api.AuthorizationService;
+import tn.supcom.tupletrace.security.AccessTokens;
 import javax.sql.DataSource;
 import java.util.Objects;
 
@@ -22,9 +24,19 @@ public final class JtaBusinessTransactions implements BusinessTransactions {
     private final UserTransaction transaction;
     private final DataSource database;
 
+    private final AccessTokens.Identity actor;
+
+    public JtaBusinessTransactions(UserTransaction transaction, DataSource database, AccessTokens.Identity actor) {
+        this.transaction = Objects.requireNonNull(transaction);
+        this.database = Objects.requireNonNull(database);
+        this.actor = Objects.requireNonNull(actor);
+    }
+
+    // Investigations have a separate final check after acquiring the evidence lock.
     public JtaBusinessTransactions(UserTransaction transaction, DataSource database) {
         this.transaction = Objects.requireNonNull(transaction);
         this.database = Objects.requireNonNull(database);
+        this.actor = null;
     }
 
     @Override
@@ -33,6 +45,9 @@ public final class JtaBusinessTransactions implements BusinessTransactions {
         try {
             T result;
             try (var connection = database.getConnection()) {
+                if (actor != null && !AuthorizationService.currentBusinessAccess(connection, actor)) {
+                    throw new Denied();
+                }
                 result = work.run(connection);
             }
             try {

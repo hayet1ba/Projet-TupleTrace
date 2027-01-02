@@ -201,6 +201,8 @@ final class DistributionValidationService {
                 store.audit(db, who, Event.DISTRIBUTION_VALIDATED, source.distributionId(), accepted.correlation());
                 return null;
             });
+        } catch (BusinessTransactions.Denied denied) {
+            throw new ValidationFailure(Code.REFUSED, "access denied", denied);
         } catch (ValidationFailure refused) {
             throw refused;
         } catch (BusinessTransactions.OutcomeUnknownException uncertain) {

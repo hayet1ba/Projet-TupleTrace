@@ -1,5 +1,14 @@
 # Persistance PostgreSQL de TupleTrace
 
+## Lecture transactionnelle des habilitations
+
+`tt.role_assignment` rattache le couple organisation et utilisateur à `tt.rbac_role`.
+`tt.rbac_role_permission` associe ce rôle à `tt.rbac_permission` au niveau plateforme.
+V18 expose à `tt_app` les fonctions de décision `tt.rbac_permissions` et `tt.rbac_allowed`.
+V20 réserve la liaison `investigations:run` à ENQUETEUR. La relecture de session passe par
+`tt.iam_token_current` de V22. Le durcissement réutilise ces objets sans migration, index
+ou privilège supplémentaire. Voir [administration](rbac.md) et [verrous et mesures](multi-tenancy.md).
+
 ## Schéma et parcours
 
 PostgreSQL 17 stocke les métadonnées et les états transactionnels dans `tt`.

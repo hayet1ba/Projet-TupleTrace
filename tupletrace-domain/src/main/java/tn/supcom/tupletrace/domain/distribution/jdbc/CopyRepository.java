@@ -39,7 +39,8 @@ public final class CopyRepository {
         }
         try (var query = connection.prepareStatement("""
                 SELECT c.id, s.name, c.row_count,
-                       greatest(r.quota - (SELECT count(*) FROM tt.copy_download k WHERE k.copy_id = c.id), 0)
+                       greatest(r.quota - (SELECT count(*) FROM tt.copy_download k WHERE k.copy_id = c.id
+                               AND k.organization_id = c.organization_id), 0)
                 FROM tt.distribution_copy c
                 JOIN tt.recipient p ON p.id = c.recipient_id AND p.organization_id = c.organization_id
                 JOIN tt.distribution d ON d.id = c.distribution_id AND d.organization_id = c.organization_id

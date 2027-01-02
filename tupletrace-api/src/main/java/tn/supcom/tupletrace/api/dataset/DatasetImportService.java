@@ -161,6 +161,8 @@ public final class DatasetImportService {
             } catch (OutcomeUnknownException uncertain) {
                 keepPublished = true; // la base peut référencer le fichier : on ne le supprime pas
                 throw new DatasetImportException(Reason.UNAVAILABLE, "issue de transaction inconnue", uncertain);
+            } catch (BusinessTransactions.Denied denied) {
+                throw denied;
             } catch (Exception failed) {
                 throw new DatasetImportException(Reason.UNAVAILABLE, "enregistrement en base", failed);
             }
@@ -216,6 +218,8 @@ public final class DatasetImportService {
                 AuditTrail.append(db, who, AuditTrail.Event.DATASET_IMPORT_REJECTED, null, correlation);
                 return null;
             });
+        } catch (BusinessTransactions.Denied denied) {
+            throw denied;
         } catch (Exception unavailable) {
             // Sans trace d'audit, on ne confirme pas le refus : échec fermé, 503.
             throw new DatasetImportException(Reason.UNAVAILABLE, "audit du refus", unavailable);

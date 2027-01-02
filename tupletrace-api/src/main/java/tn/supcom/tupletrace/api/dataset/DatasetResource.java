@@ -93,10 +93,12 @@ public class DatasetResource {
             return Response.status(Response.Status.BAD_REQUEST).build(); // aucun paramètre accepté
         }
         try {
-            var summary = imports.service().importDataset(new JtaBusinessTransactions(transaction, database),
+            var summary = imports.service().importDataset(transactions(who),
                     who, RequestCorrelation.current(request), contentType, body);
             return Response.status(Response.Status.CREATED).header("Cache-Control", "no-store")
                     .entity(json(summary)).build();
+        } catch (BusinessTransactions.Denied denied) {
+            return refusal(403);
         } catch (DatasetImportException refused) {
             return refusal(refused.reason());
         }
@@ -118,7 +120,9 @@ public class DatasetResource {
             return refusal(400);
         }
         try {
-            return ok(200, queries.list(transactions(), who.organization()));
+            return ok(200, queries.list(transactions(who), who.organization()));
+        } catch (BusinessTransactions.Denied denied) {
+            return refusal(403);
         } catch (Exception unavailable) {
             LOG.log(System.Logger.Level.WARNING, "Liste des jeux indisponible ({0}, correlation {1})",
                     unavailable.getClass().getSimpleName(), RequestCorrelation.current(request));
@@ -147,8 +151,10 @@ public class DatasetResource {
             return refusal(404);
         }
         try {
-            return queries.item(transactions(), who.organization(), datasetId.get())
+            return queries.item(transactions(who), who.organization(), datasetId.get())
                     .map(body -> ok(200, body)).orElseGet(() -> refusal(404));
+        } catch (BusinessTransactions.Denied denied) {
+            return refusal(403);
         } catch (Exception unavailable) {
             LOG.log(System.Logger.Level.WARNING, "Lecture d''un jeu indisponible ({0}, correlation {1})",
                     unavailable.getClass().getSimpleName(), RequestCorrelation.current(request));
@@ -181,10 +187,12 @@ public class DatasetResource {
         var service = new DatasetProtectionService(new ProtectionLedger.Jdbc(), imports.limiter(),
                 imports::protectionStorage);
         try {
-            var result = service.protect(transactions(), who, RequestCorrelation.current(request),
+            var result = service.protect(transactions(who), who, RequestCorrelation.current(request),
                     datasetId.get(), contentType, body);
             return ok(201, DatasetQueries.itemJson(result.summary(),
                     DatasetQueries.protectionJson(result.gamma(), result.quality())));
+        } catch (BusinessTransactions.Denied denied) {
+            return refusal(403);
         } catch (DatasetProtectionException refused) {
             return refusal(refused.reason().status());
         }
@@ -194,8 +202,8 @@ public class DatasetResource {
         return (AccessTokens.Identity) request.getAttribute(AccessTokens.Identity.class.getName());
     }
 
-    private BusinessTransactions transactions() {
-        return new JtaBusinessTransactions(transaction, database);
+    private BusinessTransactions transactions(AccessTokens.Identity who) {
+        return new JtaBusinessTransactions(transaction, database, who);
     }
 
     /** Corps JSON écrit par {@link JsonText}, jamais mis en cache. */

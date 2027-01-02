@@ -508,6 +508,37 @@ public final class OAuthHttpsChecks {
         assertEquals(403, distributionRequest("GET", copy + "/links", downloads, null).statusCode());
     }
 
+    private void revokeDuringRead(String path, String bearer, boolean logout) throws Exception {
+        String change = "SELECT tt.rbac_set_permission('GESTIONNAIRE','recipients:manage',?,?)";
+        db.setAutoCommit(false);
+        try {
+            if (logout) {
+                sql("SELECT id FROM tt.rbac_role_permission WHERE role_name='GESTIONNAIRE' "
+                        + "AND permission='recipients:manage' FOR UPDATE");
+            } else {
+                sql(change, false, UUID.randomUUID());
+            }
+            var request = HttpRequest.newBuilder(URI.create(BASE + path)).timeout(Duration.ofSeconds(20))
+                    .header("Authorization", "Bearer " + bearer).GET().build();
+            var pending = http.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+            await(() -> {
+                try (var q = db.createStatement(); var rows = q.executeQuery(
+                        "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))")) {
+                    return rows.next() && rows.getBoolean(1);
+                }
+            }, Duration.ofSeconds(10), "business decision waiting for policy change");
+            if (logout) send("/auth/logout", Map.of(), bearer, 204);
+            db.commit();
+            assertEquals(403, pending.get().statusCode());
+            assertEquals(logout ? 401 : 403, distributionRequest("GET", path, bearer, null).statusCode());
+        } finally {
+            db.rollback();
+            db.setAutoCommit(true);
+            if (!logout) sql(change, true, UUID.randomUUID());
+        }
+        if (!logout) assertEquals(200, distributionRequest("GET", path, bearer, null).statusCode());
+    }
+
     private void contractRoutes() throws Exception {
         UUID org = UUID.randomUUID(), dest = UUID.randomUUID(), item = UUID.randomUUID();
         enrollManager(org);
@@ -517,6 +548,8 @@ public final class OAuthHttpsChecks {
         sql("INSERT INTO tt.role_assignment VALUES (?,?,'DESTINATAIRE')",org,dest);
         sql("INSERT INTO tt.recipient(id,organization_id,user_id,purpose,valid_until,created_by) VALUES (?,?,?,'qualification',now()+interval '1 day',?)",item,org,dest,user);
         String path="/recipients/"+item;
+        revokeDuringRead(path, manage, false);
+        revokeDuringRead(path, distributionBearer("recipients:manage", ""), true);
         var read=distributionRequest("GET",path,manage,null);
         assertEquals(200,read.statusCode());
         try(var q=db.prepareStatement("SELECT count(*) FROM tt.audit_event WHERE correlation_id=?")) {
@@ -547,10 +580,20 @@ public final class OAuthHttpsChecks {
         String addVersion="INSERT INTO tt.dataset_version(id,organization_id,dataset_id,version_no,schema_version,kind,parent_version_id,row_count,content_sha256,storage_ref,key_version,format_version,created_by) VALUES (?,?,?,?,1,?,?,1,decode(repeat('00',32),'hex'),?,1,1,?)";
         sql(addVersion,original,org,dataset,1,"ORIGINAL",null,UUID.randomUUID()+".ttseg",owner.user);
         sql(addVersion,version,org,dataset,2,"PROTECTED",original,UUID.randomUUID()+".ttseg",owner.user);
+        var otherOwner = new OAuthHttpsChecks(db, http);
+        var otherSeed = otherOwner.enrollOwner(UUID.randomUUID());
+        String otherRead = otherOwner.tokenFor("datasets:read", totp(otherSeed)).getString("access_token");
+        send("/datasets/" + dataset, null, otherRead, 404);
+        send("/datasets?organization_id=" + org, null, otherRead, 400);
+        assertFalse(send("/datasets", null, otherRead, 200).body().contains(dataset.toString()));
         String foreignPrepare=foreign.distributionBearer("distributions:prepare","");
         for (String bearer : List.of(prepare,validate)) {
             UUID id=UUID.randomUUID();
             sql("INSERT INTO tt.distribution(id,organization_id,dataset_id,version_id,prepared_by) VALUES (?,?,?,?,?)",id,org,dataset,version,user);
+            assertEquals(404, distributionRequest("GET", "/distributions/" + id, foreignPrepare, null).statusCode());
+            var list = distributionRequest("GET", "/distributions", foreignPrepare, null);
+            assertEquals(200, list.statusCode());
+            assertFalse(list.body().contains(id.toString()));
             String action="/distributions/"+id+"/cancel";
             assertEquals(404,distributionRequest("POST",action,foreignPrepare,null).statusCode());
             var result=distributionRequest("POST",action,bearer,null);
@@ -802,6 +845,14 @@ public final class OAuthHttpsChecks {
         }
         var link = postJson("/copies/" + copy + "/links", downloads, "{\"maxUses\":1,\"ttlMinutes\":10}");
         assertEquals(201, link.statusCode());
+        var foreignRecipient = new OAuthHttpsChecks(db, http);
+        var foreignSeed = foreignRecipient.enrollOrdinaryMember();
+        String foreignDownloads = foreignRecipient.distributionBearer("copies:download", totp(foreignSeed));
+        assertFalse(send("/copies", null, foreignDownloads, 200).body().contains(copy));
+        assertEquals(404, postJson("/copies/" + copy + "/links", foreignDownloads,
+                "{\"maxUses\":1,\"ttlMinutes\":10}").statusCode());
+        assertEquals(404, distributionRequest("GET", "/copies/" + copy + "/download", foreignDownloads,
+                json(link).getString("token")).statusCode());
         var downloaded = distributionRequest("GET", "/copies/" + copy + "/download", downloads,
                 json(link).getString("token"));
         assertEquals(200, downloaded.statusCode());
@@ -1151,6 +1202,15 @@ public final class OAuthHttpsChecks {
         for (String malformed : List.of("{\"user\":\"1-1-1-1-1\"}", "{\"user\":\""+user+"\","+body.substring(1))) {
             var request = endpoint.POST(HttpRequest.BodyPublishers.ofString(malformed)).build();
             assertEquals(400,http.send(request,HttpResponse.BodyHandlers.discarding()).statusCode());
+        }
+        var outsider = new OAuthHttpsChecks(db, http);
+        outsider.enrollManager(UUID.randomUUID());
+        for (var target : List.of(user, outsider.user)) {
+            String forbidden = Json.createObjectBuilder().add("user", target.toString()).build().toString();
+            var denied = http.send(endpoint.POST(HttpRequest.BodyPublishers.ofString(forbidden)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(403, denied.statusCode());
+            assertAudit(denied, "IAM_ADMIN_REFUSED", user);
         }
         for (String bearer : List.of(first,second)) send("/auth/me",null,bearer,200);
         var response = http.send(endpoint.POST(HttpRequest.BodyPublishers.ofString(body)).build(),

@@ -36,6 +36,6 @@ public class DistributionValidationWorker {
     @RolesAllowed("PROPRIETAIRE")
     public void validate(DistributionValidationService.Accepted accepted) {
         DistributionValidationService.create(tracker, environment::resources)
-                .run(new JtaBusinessTransactions(transaction, database), accepted);
+                .run(new JtaBusinessTransactions(transaction, database, accepted.who()), accepted);
     }
 }

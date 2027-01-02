@@ -30,7 +30,8 @@ public final class DistributionRepository {
     private static final String SELECT = """
             SELECT x.id, x.organization_id, x.dataset_id, d.name, x.state, x.failure_code, x.prepared_by,
                    x.prepared_at, x.validated_by, x.validated_at, x.ended_at,
-                   (SELECT count(*) FROM tt.distribution_recipient p WHERE p.distribution_id = x.id)
+                   (SELECT count(*) FROM tt.distribution_recipient p WHERE p.distribution_id = x.id
+                        AND p.organization_id = x.organization_id)
             FROM tt.distribution x
             JOIN tt.dataset d ON d.id = x.dataset_id AND d.organization_id = x.organization_id
             WHERE x.organization_id = ?""";

@@ -131,6 +131,11 @@ class PostgresIT {
                 assertEquals("1", scalar(operator, "SELECT count(*) FROM tt.audit_event WHERE event_type='RBAC_PERMISSION_GRANTED' AND correlation_id=?", change));
                 execute(operator, "SET LOCAL lock_timeout='500ms'");
                 expectSqlState(operator, "55P03", policy, false, revoke);
+                expectSqlState(operator, "55P03", "DELETE FROM tt.role_assignment WHERE user_id=?", user);
+                expectSqlState(operator, "55P03", "UPDATE tt.app_user SET status='SUSPENDED' WHERE id=?", user);
+                expectSqlState(operator, "55P03", "UPDATE tt.organization SET status='SUSPENDED' WHERE id=?", org);
+                assertEquals("f", scalar(runtime, "SELECT tt.rbac_allowed(?,?,'unknown:read')", user, org));
+                expectSqlState(operator, "23514", "INSERT INTO tt.role_assignment VALUES (?,?,'UNKNOWN')", org, user);
                 operator.rollback();
                 runtime.commit();
                 execute(operator, policy, false, revoke);

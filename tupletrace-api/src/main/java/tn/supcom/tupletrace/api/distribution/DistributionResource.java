@@ -1,5 +1,6 @@
 package tn.supcom.tupletrace.api.distribution;
 
+import tn.supcom.tupletrace.security.AccessTokens;
 import jakarta.annotation.Resource;
 import jakarta.annotation.security.DenyAll;
 import jakarta.annotation.security.RolesAllowed;
@@ -58,8 +59,8 @@ public class DistributionResource {
     @Inject DistributionValidationWorker worker;
     private final DistributionPreparationService distributions = DistributionPreparationService.create();
 
-    private BusinessTransactions transactions() {
-        return new JtaBusinessTransactions(transaction, database);
+    private BusinessTransactions transactions(AccessTokens.Identity who) {
+        return new JtaBusinessTransactions(transaction, database, who);
     }
 
     private DistributionValidationService validations() {
@@ -85,7 +86,7 @@ public class DistributionResource {
             return Responses.refusal(400);
         }
         try {
-            var created = distributions.prepare(transactions(), who, RequestCorrelation.current(request), contentType, body);
+            var created = distributions.prepare(transactions(who), who, RequestCorrelation.current(request), contentType, body);
             return Responses.ok(201, DistributionJson.detail(created));
         } catch (DistributionException refused) {
             return Responses.refusal(refused, request);
@@ -104,7 +105,7 @@ public class DistributionResource {
             return Responses.refusal(400);
         }
         try {
-            return Responses.ok(200, DistributionJson.summaries(distributions.list(transactions(), who)));
+            return Responses.ok(200, DistributionJson.summaries(distributions.list(transactions(who), who)));
         } catch (DistributionException refused) {
             return Responses.refusal(refused, request);
         }
@@ -127,7 +128,7 @@ public class DistributionResource {
             return Responses.refusal(404);
         }
         try {
-            var detail = distributions.get(transactions(), who, distributionId.get());
+            var detail = distributions.get(transactions(who), who, distributionId.get());
             return Responses.ok(200, DistributionJson.detail(detail, tracker.status(distributionId.get())));
         } catch (DistributionException refused) {
             return Responses.refusal(refused, request);
@@ -153,7 +154,7 @@ public class DistributionResource {
         }
         try {
             // Le suivi des validations n'est consulté qu'après la lecture filtrée par organisation (404 d'abord).
-            var cancelled = distributions.cancel(transactions(), who, RequestCorrelation.current(request),
+            var cancelled = distributions.cancel(transactions(who), who, RequestCorrelation.current(request),
                     distributionId.get(), tracker::isRunning);
             return Responses.ok(200, DistributionJson.detail(cancelled));
         } catch (DistributionException refused) {
@@ -178,7 +179,7 @@ public class DistributionResource {
             return Responses.refusal(404);
         }
         try {
-            var accepted = validations().start(transactions(), who, RequestCorrelation.current(request),
+            var accepted = validations().start(transactions(who), who, RequestCorrelation.current(request),
                     distributionId.get());
             try {
                 worker.validate(accepted);
@@ -187,7 +188,7 @@ public class DistributionResource {
                 throw new DistributionException(DistributionException.Reason.UNAVAILABLE, "validation non lancée",
                         unavailable);
             }
-            var detail = distributions.get(transactions(), who, distributionId.get());
+            var detail = distributions.get(transactions(who), who, distributionId.get());
             return Responses.ok(202, DistributionJson.detail(detail, tracker.status(distributionId.get())));
         } catch (DistributionException refused) {
             return Responses.refusal(refused, request);
@@ -211,8 +212,8 @@ public class DistributionResource {
             return Responses.refusal(404);
         }
         try {
-            validations().revoke(transactions(), who, RequestCorrelation.current(request), distributionId.get());
-            return Responses.ok(200, DistributionJson.detail(distributions.get(transactions(), who, distributionId.get())));
+            validations().revoke(transactions(who), who, RequestCorrelation.current(request), distributionId.get());
+            return Responses.ok(200, DistributionJson.detail(distributions.get(transactions(who), who, distributionId.get())));
         } catch (DistributionException refused) {
             return Responses.refusal(refused, request);
         }
