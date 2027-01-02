@@ -1,4 +1,4 @@
-# Apply only to the dedicated local WildFly instance with its existing TupleTrace TLS context.
+# Apply only to the dedicated local WildFly instance with its existing TupleTrace TLS context (see tls-local-context.cli).
 batch
 /subsystem=elytron/server-ssl-context=TupleTraceTLSSSC:write-attribute(name=protocols,value=["TLSv1.3"])
 /subsystem=elytron/server-ssl-context=TupleTraceTLSSSC:write-attribute(name=cipher-suite-names,value="TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256")

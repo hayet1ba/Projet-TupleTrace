@@ -17,8 +17,11 @@ foreach ($name in $secrets) { [Environment]::SetEnvironmentVariable($name,$null,
 Get-ChildItem Env: | ForEach-Object {
     if ($_.Name -match '^(PG|DOCKER_)') { [Environment]::SetEnvironmentVariable($_.Name,$null,'Process') }
 }
+$postgresBin = if ($settings.postgresBin) { $settings.postgresBin } else { 'C:\TupleTrace-local\postgresql17\pgsql\bin' }
+$originalPath = $env:PATH
 Push-Location $repo
 try {
+    if ($Action -ne 'Checkpoint') { Add-DevPostgresTools $postgresBin }
     switch ($Action) {
         'Checkpoint' {
             $null = Assert-DevDatabase
@@ -51,5 +54,6 @@ try {
     }
 } finally {
     Pop-Location
+    $env:PATH = $originalPath
     foreach ($name in $secrets) { [Environment]::SetEnvironmentVariable($name,$null,'Process') }
 }

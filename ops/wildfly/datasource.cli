@@ -1,4 +1,15 @@
 if (outcome != success) of /subsystem=datasources/data-source=TupleTraceDS:read-resource
-    /subsystem=datasources/data-source=TupleTraceDS:add(jndi-name="java:/jdbc/TupleTraceDS",driver-name=postgresql.jar,connection-url="${env.TT_JDBC_URL}",user-name=tt_app,password="${env.TT_APP_PASSWORD}",jta=true,enabled=true)
+    /subsystem=datasources/data-source=TupleTraceDS:add(jndi-name="java:/jdbc/TupleTraceDS",driver-name=postgresql.jar,connection-url="${env.TT_JDBC_URL}",user-name=tt_app,password="${env.TT_APP_PASSWORD}",jta=true,enabled=true,validate-on-match=true,valid-connection-checker-class-name=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLValidConnectionChecker,exception-sorter-class-name=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLExceptionSorter)
+end-if
+# Sans ces trois réglages, le pool garde les connexions mortes après un redémarrage de PostgreSQL et l'API reste en 503.
+# Une datasource déjà créée est complétée ici : recharger ensuite le serveur (:reload).
+if (result != true) of /subsystem=datasources/data-source=TupleTraceDS:read-attribute(name=validate-on-match)
+    /subsystem=datasources/data-source=TupleTraceDS:write-attribute(name=validate-on-match,value=true)
+end-if
+if (result != org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLValidConnectionChecker) of /subsystem=datasources/data-source=TupleTraceDS:read-attribute(name=valid-connection-checker-class-name)
+    /subsystem=datasources/data-source=TupleTraceDS:write-attribute(name=valid-connection-checker-class-name,value=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLValidConnectionChecker)
+end-if
+if (result != org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLExceptionSorter) of /subsystem=datasources/data-source=TupleTraceDS:read-attribute(name=exception-sorter-class-name)
+    /subsystem=datasources/data-source=TupleTraceDS:write-attribute(name=exception-sorter-class-name,value=org.jboss.jca.adapters.jdbc.extensions.postgres.PostgreSQLExceptionSorter)
 end-if
 /subsystem=datasources/data-source=TupleTraceDS:test-connection-in-pool

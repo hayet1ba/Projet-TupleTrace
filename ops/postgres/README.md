@@ -40,6 +40,8 @@ Démarrer WildFly 42 en mode standalone avec `TT_JDBC_URL` et `TT_APP_PASSWORD` 
 
 Le script crée la datasource JTA `java:/jdbc/TupleTraceDS` au premier passage et teste le pool à chaque exécution. La configuration serveur conserve les expressions d'environnement. Le pilote est déployé sous le nom stable `postgresql.jar`. L'endpoint de santé du lot 1 continue de vérifier que l'API répond. Le test JDBC est indépendant.
 
+Le script active aussi la validation des connexions à l'emprunt (`validate-on-match`, vérificateur et trieur d'exceptions PostgreSQL). Sans elle, le pool réutilise les connexions mortes après un redémarrage de PostgreSQL et l'API reste en 503 jusqu'au redémarrage de WildFly, même si le test du pool réussit. Sur une datasource existante, relancer le script puis exécuter `:reload`.
+
 ## Tests sur base vierge
 
 Utiliser un projet Compose dédié avec un volume neuf et le nom de base réservé `tupletrace_test`. Le scénario de rotation appelle `psql`, `keytool` et Python depuis le processus Maven. Rendre ces outils disponibles dans le `PATH` du shell de test. Sous Windows, le scénario recherche `python`. Sous Linux, il recherche `python3`. Dans un shell avec les trois secrets de test initialisés, lancer par exemple les commandes suivantes.
