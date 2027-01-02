@@ -7,9 +7,6 @@ import jakarta.ejb.Stateless;
 import jakarta.ejb.TransactionAttribute;
 import jakarta.ejb.TransactionAttributeType;
 import jakarta.inject.Inject;
-import jakarta.json.Json;
-import jakarta.json.JsonException;
-import jakarta.json.stream.JsonParser;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.Context;
@@ -45,8 +42,8 @@ public class LoginResource {
         char[] password = null;
         try {
             if (bytes.length > 8192) return response(413).build();
-            Map<String, String> fields = credentials(bytes);
-            if (fields == null) return response(400).build();
+            var fields = IamResource.stringFields(bytes, Set.of("email", "password", "otp"));
+            if (fields == null || !fields.keySet().containsAll(Set.of("email", "password"))) return response(400).build();
             password = fields.remove("password").toCharArray();
             if (fields.getOrDefault("otp", "").length()==43) return response(403).build();
             var started=java.time.Instant.now();
@@ -95,19 +92,4 @@ public class LoginResource {
         return Response.status(status).header("Cache-Control", "no-store");
     }
 
-    private static Map<String, String> credentials(byte[] bytes) {
-        var fields = new HashMap<String, String>();
-        try (var parser = Json.createParser(new ByteArrayInputStream(bytes))) {
-            if (parser.next() != JsonParser.Event.START_OBJECT) return null;
-            for (var event = parser.next(); event != JsonParser.Event.END_OBJECT; event = parser.next()) {
-                if (event != JsonParser.Event.KEY_NAME) return null;
-                String name = parser.getString();
-                if (!(name.equals("email") || name.equals("password") || name.equals("otp")) || parser.next() != JsonParser.Event.VALUE_STRING
-                        || fields.putIfAbsent(name, parser.getString()) != null) return null;
-            }
-            return fields.keySet().containsAll(Set.of("email", "password")) && !parser.hasNext() ? fields : null;
-        } catch (JsonException | NoSuchElementException invalid) {
-            return null;
-        }
-    }
 }

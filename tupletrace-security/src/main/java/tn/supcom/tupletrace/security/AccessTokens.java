@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -63,10 +64,28 @@ public final class AccessTokens {
         }
     }
 
-    public String issueOAuth(Connection connection, UUID subject, UUID organization, TotpFactor.Proof proof, String scope)
+    public record Issued(String value, Identity identity) {
+        @Override public String toString() { return "Issued[redacted]"; }
+    }
+
+    /** The caller must commit code consumption, attachment and audit together before delivery. */
+    public Issued issueOAuth(Connection connection, UUID codeId, UUID subject, UUID organization,
+                             TotpFactor.Proof proof, String scope)
             throws SQLException, IOException, GeneralSecurityException {
+        if (connection.getAutoCommit()) throw new SQLException("OAuth issuance requires an active transaction");
         if (organization == null || (scope != null && !OAuthScopes.canonical(scope))) throw TokenProfile.invalid();
-        return sign(connection, subject, organization, proof, scope == null ? "" : scope);
+        String value = sign(connection, subject, organization, proof, scope == null ? "" : scope);
+        var identity = verifySignature(connection, value, TokenProfile.keyId(value));
+        try (var attach = connection.prepareStatement("SELECT tt.oauth_attach(?,?,?::timestamptz)")) {
+            attach.setObject(1, codeId);
+            attach.setObject(2, identity.tokenId());
+            attach.setTimestamp(3, Timestamp.from(identity.expiresAt()));
+            try (var rows = attach.executeQuery()) {
+                if (!rows.next() || !rows.getBoolean(1)) throw new SQLException("OAuth token association failed");
+            }
+        }
+        requireCurrent(connection, identity);
+        return new Issued(value, identity);
     }
 
     private String sign(Connection connection, UUID subject, UUID organization, TotpFactor.Proof proof, String scope)
@@ -92,22 +111,36 @@ public final class AccessTokens {
     }
 
     private Identity verify(Connection connection, String token, UUID kid) throws SQLException, IOException, GeneralSecurityException {
+        var identity = verifySignature(connection, token, kid);
+        requireCurrent(connection, identity);
+        return identity;
+    }
+
+    private Identity verifySignature(Connection connection, String token, UUID kid) throws SQLException, IOException, GeneralSecurityException {
         try (var query = connection.prepareStatement(SELECT + USABLE + " AND key_id=?")) {
             query.setObject(1, kid);
             try (var rows = query.executeQuery()) {
                 if (!rows.next()) throw TokenProfile.invalid();
             }
         }
-        var identity = profile.verify(token, kid, keys.publicKey(kid), clock.instant());
-        try (var query = connection.prepareStatement("SELECT 1 FROM tt.revoked_access_token WHERE token_id=? UNION ALL SELECT 1 FROM tt.app_user WHERE id=? AND sessions_revoked_at>=?")) {
+        return profile.verify(token, kid, keys.publicKey(kid), clock.instant());
+    }
+
+    private static void requireCurrent(Connection connection, Identity identity) throws SQLException {
+        var proof = identity.proof();
+        try (var query = connection.prepareStatement("SELECT tt.iam_token_current(?,?,?,?::timestamptz,?,?,?::timestamptz,?)")) {
             query.setObject(1, identity.tokenId());
             query.setObject(2, identity.subject());
-            query.setTimestamp(3, java.sql.Timestamp.from(identity.expiresAt().minus(TokenProfile.LIFETIME)));
+            query.setObject(3, identity.organization());
+            query.setTimestamp(4, Timestamp.from(identity.expiresAt()));
+            query.setString(5, identity.oauthScope());
+            query.setObject(6, proof == null ? null : proof.factor());
+            query.setTimestamp(7, proof == null ? null : Timestamp.from(proof.time()));
+            query.setBoolean(8, proof != null && proof.recovered());
             try (var rows = query.executeQuery()) {
-                if (rows.next()) throw TokenProfile.invalid();
+                if (!rows.next() || !rows.getBoolean(1)) throw TokenProfile.invalid();
             }
         }
-        return identity;
     }
 
     public Map<String, List<Map<String, String>>> jwks() throws SQLException, IOException, GeneralSecurityException {

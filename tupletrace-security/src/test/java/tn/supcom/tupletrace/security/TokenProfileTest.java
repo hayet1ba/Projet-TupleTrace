@@ -37,6 +37,33 @@ class TokenProfileTest {
     private EdECPrivateKey privateKey() { return (EdECPrivateKey) key.getPrivate(); }
     private EdECPublicKey publicKey() { return (EdECPublicKey) key.getPublic(); }
 
+    @Test void refusesWrongKeyAndExactExpiry() throws Exception {
+        var token = profile.issue(sub, NOW, kid, privateKey());
+        var other = (EdECPublicKey) KeyPairGenerator.getInstance("Ed25519").generateKeyPair().getPublic();
+        assertThrows(IllegalArgumentException.class, () -> profile.verify(token,kid,other,NOW));
+        assertThrows(IllegalArgumentException.class, () -> profile.verify(token,kid,publicKey(),NOW.minusNanos(1)));
+        assertThrows(IllegalArgumentException.class, () -> profile.verify(token,kid,publicKey(),NOW.plusSeconds(900)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"iss","aud","sub","jti","iat","nbf","exp"})
+    void rejectsMissingSignedClaim(String omitted) throws Exception {
+        var claims = Json.createObjectBuilder().add("iss","issuer").add("aud","audience")
+                .add("sub", sub.toString()).add("jti",UUID.randomUUID().toString())
+                .add("iat",NOW.toString()).add("nbf",NOW.toString()).add("exp",NOW.plusSeconds(60).toString())
+                .remove(omitted).build();
+        String token = V4Public.sign(privateKey(),claims.toString(),"{\"kid\":\"" + kid + "\"}");
+        assertThrows(IllegalArgumentException.class, () -> profile.verify(token,kid,publicKey(),NOW));
+    }
+
+    @Test void rejectsTruncatedOrNonCanonicalEnvelope() throws Exception {
+        String valid = profile.issue(sub, NOW, kid, privateKey());
+        for (String invalid : new String[]{"", valid + "=", valid + ".extra", valid.replace("v4.","v3."),
+                valid.replace(".public.",".local."), "v4.public.AA.AA", "x".repeat(8193)}) {
+            assertThrows(IllegalArgumentException.class, () -> TokenProfile.keyId(invalid));
+        }
+    }
+
     @Test
     void signedScopeDistinguishesLegacyEmptyAndProfile() throws Exception {
         for (String scope : new String[]{null, "", "profile", "mfa:revoke", "mfa:revoke profile"}) {

@@ -7,6 +7,8 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -63,9 +65,22 @@ final class AccessKeyScenario {
     private void exercise(Connection admin) throws Exception {
         var service = service();
         UUID subject = UUID.randomUUID();
+        UUID org = UUID.randomUUID();
+        change(admin, "INSERT INTO tt.organization(id,name,status) VALUES (?,'Key test','ACTIVE')", org);
+        change(admin, "INSERT INTO tt.app_user(id,organization_id,email,status) VALUES (?,?,?,'ACTIVE')",
+                subject, org, subject + "@example.invalid");
         assertEquals(0, operator("rotate").waitFor());
         String original = service.issue(subject);
         assertEquals(subject, service().verify(original).subject());
+        String unknownSubject = service.issue(UUID.randomUUID(),org);
+        assertThrows(IllegalArgumentException.class, () -> service.verify(unknownSubject));
+        var wrongPassword = new AccessTokens(runtime, directory, () -> UUID.randomUUID().toString().toCharArray(),
+                "test-issuer", "test-api", Clock.systemUTC());
+        assertThrows(java.io.IOException.class, () -> wrongPassword.verify(original));
+        var missing = new AccessTokens(runtime, directory.resolve("absent"), password::toCharArray,
+                "test-issuer", "test-api", Clock.systemUTC());
+        assertThrows(java.io.IOException.class, () -> missing.verify(original));
+        sessions(admin, service, subject, org);
         var first = service.jwks().get("keys").getFirst();
         assertEquals(Set.of("kid","kty","crv","x"), first.keySet());
         assertEquals("OKP", first.get("kty"));
@@ -101,5 +116,70 @@ final class AccessKeyScenario {
         assertThrows(IllegalArgumentException.class, () -> service.verify(current));
         assertTrue(service.jwks().get("keys").isEmpty());
         assertThrows(IllegalStateException.class, () -> service.issue(subject));
+    }
+
+    private static void change(Connection db, String sql, Object... args) throws SQLException {
+        try (var q = db.prepareStatement(sql)) {
+            for (int i=0; i<args.length; i++) q.setObject(i+1,args[i]);
+            assertEquals(1, q.executeUpdate());
+        }
+    }
+
+    private void sessions(Connection admin, AccessTokens service, UUID user, UUID org) throws Exception {
+        UUID code = OAuthSessionFixture.consumed(admin,user,org,"profile",null);
+        UUID second = OAuthSessionFixture.consumed(admin,user,org,null,null);
+        try (var app = runtime.getConnection()) {
+            assertThrows(SQLException.class, () -> service.issueOAuth(app,code,user,org,null,"profile"));
+            app.setAutoCommit(false);
+            assertThrows(IllegalArgumentException.class, () -> service.issueOAuth(app,code,user,org,null,"audit:read"));
+            app.rollback();
+            var first = service.issueOAuth(app,code,user,org,null,"profile");
+            assertFalse(first.toString().contains(first.value()));
+            assertThrows(IllegalArgumentException.class, () -> service.verify(first.value()));
+            var other = service.issueOAuth(app,second,user,org,null,null);
+            app.commit();
+            assertEquals(user,service.verify(first.value()).subject());
+            assertEquals("",service.verify(other.value()).oauthScope());
+
+            admin.setAutoCommit(false);
+            try {
+                for (String mutation : List.of("token_expiry=now()-interval '1 second'",
+                        "token_expiry=token_expiry+interval '1 second'", "token_id=gen_random_uuid()")) {
+                    change(admin,"UPDATE tt.oauth_code SET " + mutation + " WHERE id=?",code);
+                    assertThrows(IllegalArgumentException.class, () -> service.verify(admin,first.value()));
+                    admin.rollback();
+                }
+                for (String mutation : List.of("scope='audit:read'", "used_recovery=true", "phase='DENIED'")) {
+                    change(admin,"UPDATE tt.oauth_interaction SET " + mutation
+                            + " WHERE id=(SELECT interaction_id FROM tt.oauth_code WHERE id=?)",code);
+                    assertThrows(IllegalArgumentException.class, () -> service.verify(admin,first.value()));
+                    admin.rollback();
+                }
+                for (String mutation : List.of("status='CLOSED'", "status='SUSPENDED'", "sessions_revoked_at=now()")) {
+                    change(admin,"UPDATE tt.app_user SET " + mutation + " WHERE id=?",user);
+                    assertThrows(IllegalArgumentException.class, () -> service.verify(admin,first.value()));
+                    admin.rollback();
+                }
+                change(admin,"UPDATE tt.organization SET status='SUSPENDED' WHERE id=?",org);
+                assertThrows(IllegalArgumentException.class, () -> service.verify(admin,first.value()));
+                admin.rollback();
+                // A concurrent reader sees the previous state until logout commits, then must refuse.
+                try (var logout = app.prepareStatement("SELECT tt.logout_token(?,?)")) {
+                    logout.setObject(1,first.identity().tokenId());
+                    logout.setTimestamp(2,Timestamp.from(first.identity().expiresAt()));
+                    logout.execute();
+                }
+                assertEquals(user,service.verify(first.value()).subject());
+                app.commit();
+                assertThrows(IllegalArgumentException.class, () -> service.verify(first.value()));
+                assertEquals(user,service.verify(other.value()).subject());
+                change(admin,"DELETE FROM tt.oauth_code WHERE id=?",second);
+                admin.commit();
+                assertThrows(IllegalArgumentException.class, () -> service.verify(other.value()));
+            } finally {
+                admin.rollback();
+                admin.setAutoCommit(true);
+            }
+        }
     }
 }

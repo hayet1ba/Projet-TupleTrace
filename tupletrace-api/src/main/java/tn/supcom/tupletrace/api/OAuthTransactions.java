@@ -11,7 +11,6 @@ import tn.supcom.tupletrace.security.oauth.OAuthStore;
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -36,9 +35,14 @@ public class OAuthTransactions {
             }
             transaction.commit();
             return result;
-        } finally {
-            int status = transaction.getStatus();
-            if (status == Status.STATUS_ACTIVE || status == Status.STATUS_MARKED_ROLLBACK) transaction.rollback();
+        } catch (Exception | Error failure) {
+            try {
+                int status = transaction.getStatus();
+                if (status == Status.STATUS_ACTIVE || status == Status.STATUS_MARKED_ROLLBACK) transaction.rollback();
+            } catch (Exception | Error secondary) {
+                if (secondary != failure) failure.addSuppressed(secondary);
+            }
+            throw failure;
         }
     }
 
@@ -74,18 +78,10 @@ public class OAuthTransactions {
                 AuditTrail.write(db, null, null, AuditTrail.ProtocolEvent.OAUTH_EXCHANGE_REFUSED, null, correlation);
                 return null; // Commit code consumption so an already refused authorization cannot be retried.
             }
-            String value = tokens.issueOAuth(db, grant.subject(), grant.organization(), proof, grant.scope());
-            var identity = tokens.verify(db, value);
-            try (var attach = db.prepareStatement("SELECT tt.oauth_attach(?,?,?::timestamptz)")) {
-                attach.setObject(1, grant.codeId());
-                attach.setObject(2, identity.tokenId());
-                attach.setTimestamp(3, Timestamp.from(identity.expiresAt()));
-                try (var rows = attach.executeQuery()) {
-                    if (!rows.next() || !rows.getBoolean(1)) throw new SQLException("OAuth token association failed");
-                }
-            }
+            var issued = tokens.issueOAuth(db, grant.codeId(), grant.subject(), grant.organization(), proof, grant.scope());
+            var identity = issued.identity();
             AuditTrail.append(db, identity, AuditTrail.Event.OAUTH_TOKEN_ISSUED, grant.codeId(), correlation);
-            return new Token(value, Duration.between(Instant.now(), identity.expiresAt()).toSeconds(), grant.scope());
+            return new Token(issued.value(), Duration.between(Instant.now(), identity.expiresAt()).toSeconds(), grant.scope());
         });
     }
 }

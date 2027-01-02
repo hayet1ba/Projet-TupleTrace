@@ -1,6 +1,6 @@
 # Clés des jetons d’accès
 
-Les jetons de la plateforme sont des PASETO v4.public signés avec Ed25519. La connexion HTTPS des comptes utilise le service interne d’émission après vérification du premier facteur. [Contrat de connexion](../accounts/README.md)
+Les jetons de la plateforme sont des PASETO v4.public signés avec Ed25519. L'émission OAuth suit la vérification des facteurs requis, le consentement et l'échange PKCE. Le serveur vérifie aussi [l'association persistée de la session](../../docs/iam-sessions.md). [Contrat de connexion](../accounts/README.md)
 
 ## Configurer le serveur et l’opérateur
 

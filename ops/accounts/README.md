@@ -1,5 +1,7 @@
 # Authentification des comptes TupleTrace
 
+La [cartographie IAM et la matrice de vérification](../../docs/iam-sessions.md) décrivent la liaison entre jetons et sessions, le déploiement de V22 et les limites de révocation.
+
 ## Serveur OAuth et client React/PWA
 
 Le WAR est déployé à la racine. Configurer `TT_OAUTH_CALLBACKS` au démarrage de WildFly avec les URI HTTPS complètes autorisées pour `tupletrace-pwa`, séparées par des espaces. Une configuration vide ferme les inscriptions. Le client est public. L'émetteur et l'audience PASETO sont les valeurs serveur existantes `TT_TOKEN_ISSUER` et `TT_TOKEN_AUDIENCE`.
@@ -42,13 +44,13 @@ Un reverse proxy ou un tunnel local peut présenter une adresse de boucle locale
 
 Les réponses de connexion portent `Cache-Control: no-store`. Transmettre le jeton dans `Authorization: Bearer …` sur HTTPS. Pour un client navigateur, le garder uniquement en mémoire. Le jeton signé lie le sujet à l'UUID de son organisation pour 15 minutes au plus. Les rôles sont relus dans PostgreSQL. Un transfert d'organisation exige une nouvelle connexion.
 
-Appliquer les migrations jusqu'à V8, déployer le pilote JDBC et configurer la datasource, puis exécuter `ops/wildfly/authentication.cli` **avant** de déployer le WAR. Sur une installation existante, recharger WildFly si la CLI signale `reload-required`. Ce script configure les mappings Undertow et EJB du domaine dédié TupleTrace. Le mécanisme Jakarta Security vérifie le PASETO, la clé, le `jti` et l'appartenance active. Une seule requête PostgreSQL lit les rôles, le compte, son organisation et le facteur. Le mécanisme fournit ces groupes au conteneur via Jakarta Security. Undertow et les EJB appliquent leurs contraintes avec cette identité. `GET /api/organizations/{uuid}` exige le rôle AUDITEUR et limite la lecture à l'organisation du compte. Un rôle insuffisant donne 403 et une autre organisation donne 404.
+Appliquer les migrations jusqu'à V22, déployer le pilote JDBC et configurer la datasource, puis exécuter `ops/wildfly/authentication.cli` **avant** de déployer le WAR. Recharger WildFly si la CLI signale `reload-required`. Jakarta Security vérifie la clé, le PASETO et la session. `AccountDirectory` lit ensuite les groupes et le facteur pour la requête. Undertow et les EJB appliquent les contraintes du domaine TupleTrace.
 
 `POST /api/auth/logout` révoque le `jti` vérifié jusqu'à son expiration et renvoie 204. Sa réutilisation reçoit 401. L'opérateur peut purger les entrées expirées. Les requêtes Bearer sont traitées par Jakarta Security. Les anciens comptes BASIC du realm WildFly ne donnent plus accès à l'API.
 
 ## Autorisations et journal IAM
 
-Pour un compte authentifié, une organisation étrangère ou inconnue donne le même statut 404 et les mêmes champs Problem Details génériques (avec une corrélation propre à chaque requête), y compris si le rôle AUDITEUR manque. Pour sa propre organisation, l'EJB vérifie AUDITEUR et renvoie 403 si ce rôle manque. La déconnexion et le retrait du facteur utilisent exclusivement le compte, le jeton et le facteur de l'identité vérifiée.
+Pour un compte authentifié, une organisation étrangère ou inconnue donne le même statut 404 et les mêmes champs Problem Details génériques. Pour sa propre organisation, `GET /api/organizations/{uuid}` exige le scope autonome et la permission effective `organizations:read` avec preuve TOTP. La déconnexion et le retrait du facteur utilisent exclusivement l'identité vérifiée.
 
 Les refus d'autorisation REST des comptes authentifiés, les refus de périmètre, la déconnexion et la révocation du facteur alimentent le journal chaîné. L'en-tête `X-Correlation-ID` permet de retrouver l'événement. Pour les deux mutations, le changement et l'écriture d'audit sont validés dans la même transaction. V8 vérifie l'organisation de l'acteur à l'ajout de l'événement. Un transfert ultérieur du compte conserve cet historique.
 
@@ -77,7 +79,7 @@ java --class-path "tupletrace-api/target/tupletrace/WEB-INF/lib/*:db/target/wild
 
 Saisir la graine en Base32 majuscule dans la console sans écho. L'import refuse de remplacer un facteur existant. V7 conserve le chiffré AES-256-GCM avec un nonce aléatoire de 96 bits et lie son intégrité aux UUID du compte et du facteur. La première connexion avec un TOTP valable confirme l'enrôlement. Le compte SQL applicatif ne peut ni inscrire un facteur ni modifier son compteur par écriture directe.
 
-`POST /api/auth/factor/revoke` agit exclusivement sur le facteur du porteur. PostgreSQL vérifie que ce facteur est toujours actif et que la preuve forte a au plus cinq minutes au moment de la suppression. Un jeton encore valide mais trop ancien reçoit 403. Pour renouveler cette preuve, refaire la connexion avec le mot de passe et un nouveau TOTP. La suppression rend inutilisables les jetons liés à cet enrôlement. Un compte privilégié doit être réenrôlé pour retrouver l'accès. Les futurs endpoints critiques devront imposer la même vérification au moment de leur opération. Les codes de récupération et la procédure de remplacement d'un authentificateur perdu restent à définir.
+`POST /api/auth/factor/revoke` agit exclusivement sur le facteur du porteur. PostgreSQL vérifie que ce facteur est toujours actif et que la preuve forte a au plus cinq minutes au moment de la suppression. Un jeton encore valide mais trop ancien reçoit 403. Pour renouveler cette preuve, refaire la connexion avec le mot de passe et un nouveau TOTP. La suppression rend inutilisables les jetons liés à cet enrôlement. Un compte privilégié doit être réenrôlé pour retrouver l'accès. Les codes de récupération des comptes ordinaires sont décrits dans le cycle de vie IAM.
 
 ## Autorisations OAuth de distribution
 
@@ -163,29 +165,28 @@ POST /api/iam/access/request-reset reçoit email et répond 202 sans contenu pou
 
 POST /api/iam/recovery exige le scope autonome iam:recovery et un nouveau TOTP. Le compte ordinaire reçoit huit codes opaques valides 90 jours, affichés une seule fois dans une réponse no-store. Le renouvellement retire le lot précédent. La connexion OAuth avec un code de secours exige le mot de passe et le scope profile. La preuve signée porte amr pwd/recovery et permet le profil et la déconnexion. Un rôle privilégié exige un TOTP réel. Faire confirmer le processus de remplacement du facteur privilégié avant d’en automatiser la gestion.
 
-Les datasets sont protégés par PROPRIETAIRE actif. GET /api/datasets et GET /api/datasets/{uuid} exigent datasets:read. POST /api/datasets exige datasets:import. POST /api/datasets/{uuid}/protect exige datasets:protect. La PR 20 livre le POST multipart. Les autres ressources dépendent de Yosr. L’isolation et le 404 uniforme dans les services métier restent à qualifier lors de leur intégration.
+Les routes datasets exigent le scope et la permission de lecture, d'import ou de protection correspondants, ainsi qu'une preuve TOTP. Les services métier appliquent leurs contrôles d'organisation.
+
 ### Facteur MFA perdu et transport des liens
 
-La connexion par code de secours est une voie de secours limit?e : elle permet uniquement le profil et la d?connexion. Elle ne constitue pas une preuve TOTP r?cente, ne permet pas de renouveler les codes et ne r?tablit pas un facteur perdu. Les codes de secours sont r?serv?s aux comptes ordinaires. Un compte privil?gi? ne doit pas ?tre r?trograd? pour contourner cette r?gle.
+Un code de secours permet uniquement le profil et la déconnexion. Il ne permet ni de renouveler les codes ni de rétablir un facteur perdu. Ne jamais rétrograder un compte privilégié pour accéder à cette voie.
 
-Aucun parcours automatis? de remplacement d'un facteur perdu n'est livr? dans ce bloc. En attendant un runbook humain approuv?, suspendre l'usage du compte concern? et escalader vers les responsables IAM pour v?rification d'identit? hors bande et traitement ? deux personnes, avec r?vocation des sessions et audit. Ne pas modifier directement les tables ou ?mettre un facteur par une API administrative. Le remplacement contr?l? d'un facteur privil?gi? reste ? concevoir et ? qualifier.
+Le remplacement d'un facteur perdu reste manuel. Suspendre l'usage du compte et contacter les responsables IAM pour vérification hors bande à deux personnes, révocation des sessions et audit. Ne pas modifier directement les tables.
 
 IamDelivery définit le contrat de transport et le bloc D fournit les modes local et SMTP. Sans fournisseur disponible, une invitation répond 503 avant sa création et le reset conserve sa réponse 202 uniforme. Une erreur après insertion du ticket est journalisée sans détails sensibles. Le transport ne fournit ni accusé de livraison, ni reprise automatique, ni file persistante. Une nouvelle demande admise remplace le ticket antérieur selon les limites SQL.
 
-La capacit? et le rejet de la file @Asynchronous ne sont pas qualifi?s sous WildFly. Le 202 confirme l'acceptation de la demande HTTP, pas la livraison. Avant production, ajouter un transport r?el, une observation sans donn?es sensibles, une politique de reprise born?e et une preuve de saturation/rejet. Ne pas augmenter la file sans quotas applicatifs et limites de d?bit.
+Le 202 confirme la prise en compte de la demande HTTP. La livraison reste asynchrone. La saturation et le rejet de la file `@Asynchronous` restent à qualifier sous WildFly.
 
 ## Bloc D — Livraison configurable
 
 Le transport est désactivé par défaut. Le fournisseur configurable et les six comptes synthétiques sont décrits dans [le guide VS Code](../local/README.md). Le mode local dépose les messages dans une boîte privée sur disque. Le mode SMTP exige STARTTLS, la vérification du nom du serveur et des identifiants gérés hors code. Les liens utilisent des fragments et les routes React correspondantes restent à qualifier. Les garanties de consommation et de révocation du bloc C restent applicables.
 
 
-## Contrat IAM des investigations à intégrer
+## Contrat IAM des investigations
 
 Le contrat prévoit uniquement `POST /api/investigations/{uuid}` avec un corps `text/csv`. Le serveur authentifie le Bearer, vérifie le scope autonome `investigations:run`, la permission PostgreSQL du même nom et le rôle actif ENQUETEUR dans son organisation. Cette opération ne demande pas de TOTP supplémentaire. Les exigences de connexion du compte et les restrictions sur les preuves de récupération continuent de s’appliquer.
 
-V20 doit ajouter le scope autonome et la permission `investigations:run` pour le rôle ENQUETEUR. La garde IAM exige aussi le rôle statutaire et relit la permission courante.
-
-La PR métier #44 ajoute le contrôle de `perm:investigations:run` dans la ressource et l'événement `INVESTIGATION_COMPLETED`. Un échec d'audit produit un HTTP 503 sans remise du rapport. La qualification HTTPS métier avec OAuthHttpsChecks suit V20. La révocation pendant le calcul reste à confirmer avec Yosr. Voir [le contrat métier](../../docs/contrat-enquete.md).
+V20 introduit ce scope et cette permission. `InvestigationResource.stillValid` revérifie le même jeton avant remise du rapport. `OAuthHttpsChecks --investigation-flow` vérifie la révocation de session ou de permission pendant le calcul et l'absence de `INVESTIGATION_COMPLETED` en cas de refus. Voir [le contrat métier](../../docs/contrat-enquete.md).
 
 ### Choix du jeton d'accès
 
@@ -201,7 +202,7 @@ Exécuter le premier build avec accès aux dépôts Maven configurés. Un build 
 
 La politique est commune aux organisations. Les membres et leurs rôles restent liés à une
 organisation dans `tt.role_assignment`. V18 conserve ces lignes et relie leurs noms à
-`tt.rbac_role`. `tt.rbac_permission` décrit les onze permissions. Chaque couple
+`tt.rbac_role`. `tt.rbac_permission` décrit douze permissions depuis V20. Chaque couple
 rôle–permission possède un identifiant stable et un indicateur `enabled` dans
 `tt.rbac_role_permission`. Voici les droits initiaux.
 
@@ -212,13 +213,13 @@ rôle–permission possède un identifiant stable et un indicateur `enabled` dan
 | DESTINATAIRE | copies:download |
 | AUDITEUR | audit:read, private:read, organizations:read |
 | ADMINISTRATEUR | iam:admin |
-| ENQUETEUR | Aucune de ces onze permissions |
+| ENQUETEUR | investigations:run |
 
 Le service Java vérifie l'identité PASETO, via le mécanisme Jakarta Security qui l'appelle,
 l'organisation active, la méthode, le chemin, le scope et les groupes de permission relus
 pour cette requête. Les groupes techniques `perm:…` sont également utilisés par Servlet,
-EJB et Elytron. `/auth/me` continue à exposer les rôles fonctionnels. Une erreur de lecture
-de la politique ferme l'accès. Appliquer V18 avant le WAR et rejouer
+EJB et Elytron. `/auth/me` expose les rôles fonctionnels et les permissions effectives. Une erreur de lecture
+de la politique ferme l'accès. Appliquer les migrations jusqu'à V22 avant le WAR et rejouer
 `ops/wildfly/authentication.cli` pour actualiser un realm préexistant.
 
 Les scopes canoniques restent une borne fixée par le protocole de l'application. La permission de

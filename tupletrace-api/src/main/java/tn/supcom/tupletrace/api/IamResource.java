@@ -5,7 +5,9 @@ import jakarta.annotation.security.*;
 import jakarta.ejb.*;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
-import jakarta.json.*;
+import jakarta.json.Json;
+import jakarta.json.JsonException;
+import jakarta.json.stream.JsonParser.Event;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.*;
@@ -29,19 +31,38 @@ public class IamResource {
 
     static Response status(int code) { return Response.status(code).header("Cache-Control","no-store").build(); }
 
-    static JsonObject fields(HttpServletRequest req,InputStream input,Set<String> keys) throws IOException {
+    static Map<String,String> fields(HttpServletRequest req,InputStream input,Set<String> keys) throws IOException {
         if(req.getQueryString()!=null || !req.isSecure()) return null;
         byte[] bytes=input.readNBytes(8193);
-        try(var reader=Json.createReader(new ByteArrayInputStream(bytes))) {
+        try {
             if(bytes.length>8192) return null;
-            var data=reader.readObject();
-            return data.keySet().equals(keys) && data.values().stream().allMatch(v->v instanceof JsonString) ? data : null;
-        } catch(JsonException invalid) { return null; }
-        finally { Arrays.fill(bytes,(byte)0); }
+            var data=stringFields(bytes,keys);
+            return data!=null && data.keySet().equals(keys) ? data : null;
+        } finally { Arrays.fill(bytes,(byte)0); }
     }
 
-    static String mail(JsonObject fields) {
-        String value=fields.getString("email").strip().toLowerCase(Locale.ROOT);
+    // Reject duplicate names before JSON-P can collapse them into a single value.
+    static Map<String,String> stringFields(byte[] bytes, Set<String> allowed) {
+        var fields = new HashMap<String,String>();
+        try (var parser = Json.createParser(new ByteArrayInputStream(bytes))) {
+            if (parser.next() != Event.START_OBJECT) return null;
+            while (parser.hasNext()) {
+                var event = parser.next();
+                if (event == Event.END_OBJECT)
+                    return parser.hasNext() ? null : fields;
+                if (event != Event.KEY_NAME) return null;
+                String name = parser.getString();
+                if (!allowed.contains(name) || parser.next() != Event.VALUE_STRING
+                        || fields.putIfAbsent(name, parser.getString()) != null) return null;
+            }
+            return null;
+        } catch (JsonException | NoSuchElementException malformed) {
+            return null;
+        }
+    }
+
+    static String mail(Map<String,String> fields) {
+        String value=fields.get("email").strip().toLowerCase(Locale.ROOT);
         if(value.length()>254 || !value.matches("[a-z0-9._%+-]+@[a-z0-9-]+(?:[.][a-z0-9-]+)+"))
             throw new IllegalArgumentException("Invalid recipient");
         return value;
@@ -66,11 +87,11 @@ public class IamResource {
             }
         });
         if(!allowed) return status(429);
-        char[] password=data.getString("password").toCharArray();
+        char[] password=data.remove("password").toCharArray();
         try {
             boolean ok=transactions.run(db->{
                 boolean changed;
-                try { changed=IamCredentials.redeem(db,purpose,data.getString("token"),password,id); }
+                try { changed=IamCredentials.redeem(db,purpose,data.get("token"),password,id); }
                 catch(IllegalArgumentException invalid) { changed=false; }
                 if(!changed) AuditTrail.write(db,null,null,AuditTrail.ProtocolEvent.IAM_CREDENTIAL_REFUSED,null,id);
                 return changed;
@@ -99,14 +120,15 @@ public class IamResource {
         UUID target;
         try {
             recipient=invite?mail(data):null;
-            target=invite?null:UUID.fromString(data.getString("user"));
+            target=invite?null:UUID.fromString(data.get("user"));
+            if (!invite && !target.toString().equalsIgnoreCase(data.get("user"))) return status(400);
         } catch(IllegalArgumentException invalid) { return status(400); }
         UUID id=RequestCorrelation.current(req);
         boolean ok=transactions.run(db->{
             try(var q=db.prepareStatement("SELECT tt.iam_admin(?,?,?,?,?,?,?,?,?,?)")) {
                 q.setObject(1,who.subject()); q.setObject(2,who.organization()); q.setObject(3,who.proof().factor());
                 q.setTimestamp(4,Timestamp.from(who.proof().time())); q.setString(5,action); q.setObject(6,target);
-                q.setString(7,recipient); q.setString(8,data.getString("role",null));
+                q.setString(7,recipient); q.setString(8,data.get("role"));
                 q.setBytes(9,invite?IamCredentials.digest(secret.value()):null); q.setObject(10,id);
                 try(var r=q.executeQuery()) {
                     boolean changed=r.next() && r.getBoolean(1);
@@ -129,7 +151,7 @@ public class IamResource {
         var data=fields(req,input,Set.of("otp"));
         if(data==null) return status(400);
         UUID id=RequestCorrelation.current(req);
-        var proof=TotpFactor.verify(database,who.subject(),who.organization(),data.getString("otp"),id);
+        var proof=TotpFactor.verify(database,who.subject(),who.organization(),data.get("otp"),id);
         if(proof==null || !proof.factor().equals(who.proof().factor())) return status(403);
         var codes=new ArrayList<String>();
         var digests=new byte[8][];

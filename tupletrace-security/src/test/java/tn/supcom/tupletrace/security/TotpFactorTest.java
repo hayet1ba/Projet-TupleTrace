@@ -2,8 +2,16 @@ package tn.supcom.tupletrace.security;
 
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class TotpFactorTest {
+    @Test void malformedSeedIsRejectedBeforeKeyAccessOrEnrollment() {
+        for (int length : new int[]{0,19,21}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> TotpFactor.enroll(null, java.util.UUID.randomUUID(), new byte[length]));
+        }
+    }
+
     @Test
     void rfc6238AppendixBSha1TruncatedToSixDigits() throws Exception {
         byte[] seed = new byte[20];

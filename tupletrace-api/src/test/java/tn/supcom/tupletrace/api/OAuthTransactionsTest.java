@@ -15,6 +15,8 @@ class OAuthTransactionsTest {
     private final OAuthTransactions service = new OAuthTransactions();
     private int status = Status.STATUS_NO_TRANSACTION;
     private boolean failCommit;
+    private boolean failStatus;
+    private boolean failRollback;
 
     OAuthTransactionsTest() {
         service.transaction = (UserTransaction) Proxy.newProxyInstance(getClass().getClassLoader(),
@@ -26,8 +28,15 @@ class OAuthTransactionsTest {
                             status = Status.STATUS_NO_TRANSACTION;
                             if (failCommit) throw new RollbackException();
                         }
-                        case "rollback" -> { calls.add("rollback"); status = Status.STATUS_NO_TRANSACTION; }
-                        case "getStatus" -> { return status; }
+                        case "rollback" -> {
+                            calls.add("rollback");
+                            if (failRollback) throw new SystemException();
+                            status = Status.STATUS_NO_TRANSACTION;
+                        }
+                        case "getStatus" -> {
+                            if (failStatus) throw new SystemException();
+                            return status;
+                        }
                         default -> throw new AssertionError(method);
                     }
                     return null;
@@ -47,8 +56,24 @@ class OAuthTransactionsTest {
     }
 
     @Test void returnsOnlyAfterJtaCommit() throws Exception {
+        failStatus = true;
         assertEquals("result",service.run(db -> { calls.add("work"); return "result"; }));
         assertEquals(List.of("begin","work","close","commit"),calls);
+    }
+
+    @Test void preservesWorkFailureIfRollbackFails() {
+        failRollback = true;
+        var original = new SQLException();
+        assertSame(original, assertThrows(SQLException.class, () -> service.run(db -> { throw original; })));
+        assertEquals(1, original.getSuppressed().length);
+        assertInstanceOf(SystemException.class, original.getSuppressed()[0]);
+    }
+
+    @Test void statusFailureCannotMaskFailedCommit() {
+        failCommit = failStatus = true;
+        var failure = assertThrows(RollbackException.class, () -> service.run(db -> "unpublished"));
+        assertEquals(1, failure.getSuppressed().length);
+        assertInstanceOf(SystemException.class, failure.getSuppressed()[0]);
     }
 
     @Test void rollsBackStorageFailure() {

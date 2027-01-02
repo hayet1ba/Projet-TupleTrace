@@ -56,7 +56,17 @@ public class RestartProbe {
                 if (check.status() != PasswordAccounts.Status.DENIED) {
                     throw new IllegalStateException("Unexpected password check result");
                 }
-                String token = tokens.issue(UUID.randomUUID());
+                UUID subject;
+                try (var db = database.getConnection(); var query = db.createStatement();
+                     var rows = query.executeQuery("""
+                             SELECT u.id FROM tt.app_user u JOIN tt.organization o ON o.id=u.organization_id
+                             WHERE current_database()='tupletrace_test' AND u.status='ACTIVE' AND o.status='ACTIVE'
+                             ORDER BY u.id LIMIT 1
+                             """)) {
+                    if (!rows.next()) throw new IllegalStateException("Missing disposable account");
+                    subject = rows.getObject(1, UUID.class);
+                }
+                String token = tokens.issue(subject);
                 tokens.verify(token);
                 Files.writeString(previous, token, java.nio.file.StandardOpenOption.CREATE_NEW);
             }

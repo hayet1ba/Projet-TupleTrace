@@ -80,6 +80,7 @@ public final class OAuthHttpsChecks {
             new OAuthHttpsChecks(db, http).distributionBoundary();
             new OAuthHttpsChecks(db, http).recoveryBoundary();
             new OAuthHttpsChecks(db, http).iamAccessBoundary();
+            new OAuthHttpsChecks(db, http).revokeSessions();
             new OAuthHttpsChecks(db, http).investigationBoundary();
         }
     }
@@ -143,6 +144,15 @@ public final class OAuthHttpsChecks {
     }
 
     private void malformedRequests() throws Exception {
+        for (String body : List.of("{\"email\":\"first@example.invalid\",\"email\":\"last@example.invalid\"}",
+                "{\"email\":\"first@example.invalid\"}{}", "{\"email\":null}")) {
+            var request = HttpRequest.newBuilder(URI.create(BASE + "/iam/access/request-reset"))
+                    .timeout(Duration.ofSeconds(15)).header("Content-Type","application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+            var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, response.statusCode());
+            AccountApiChecks.problem(response.body(),400,response.headers());
+        }
         for (String origin : List.of("https://client.example.invalid","https://unknown.invalid")) {
             var request = HttpRequest.newBuilder(URI.create(BASE + "/oauth/token"))
                     .timeout(Duration.ofSeconds(15)).header("Origin",origin)
@@ -158,6 +168,7 @@ public final class OAuthHttpsChecks {
         }
         var p = new HashMap<>(Map.of("client_id","tupletrace-pwa","redirect_uri",CALLBACK,
                 "response_type","code","code_challenge_method","S256","code_challenge",Pkce.challenge(verifier)));
+        assertEquals(CALLBACK+"?error=invalid_request",location(send("/oauth/authorize?"+form(p),null,null,303)));
         for (String bad : List.of("é","a\rb","\u007f","x".repeat(513))) {
             p.put("state",bad);
             assertEquals(CALLBACK+"?error=invalid_request",location(send("/oauth/authorize?"+form(p),null,null,303)));
@@ -1119,6 +1130,42 @@ public final class OAuthHttpsChecks {
         assertTrue(denied.headers().firstValue("WWW-Authenticate").orElseThrow().startsWith("Bearer"));
     }
 
+    private void revokeSessions() throws Exception {
+        UUID org = UUID.randomUUID();
+        var seed = enrollWithTotp(org,"ADMINISTRATEUR");
+        var admin = tokenFor("iam:admin",TotpFactor.code(seed,Instant.now().getEpochSecond()/30))
+                .getString("access_token");
+        var member = new OAuthHttpsChecks(db,http);
+        sql("INSERT INTO tt.app_user(id,email,organization_id,status) VALUES (?,?,?,'ACTIVE')",
+                member.user,member.email,org);
+        sql("INSERT INTO tt.role_assignment(organization_id,user_id,role_name) VALUES (?,?,'DESTINATAIRE')",
+                org,member.user);
+        PasswordAccounts.enroll(db,member.user,member.password.toCharArray());
+        String first = member.tokenFor("profile","").getString("access_token");
+        String second = member.tokenFor("profile","").getString("access_token");
+        var pending = member.authorizationCode("profile","");
+        var endpoint = HttpRequest.newBuilder(URI.create(BASE+"/iam/admin/revoke"))
+                .timeout(Duration.ofSeconds(15)).header("Authorization","Bearer "+admin)
+                .header("Content-Type","application/json");
+        String body = Json.createObjectBuilder().add("user",member.user.toString()).build().toString();
+        for (String malformed : List.of("{\"user\":\"1-1-1-1-1\"}", "{\"user\":\""+user+"\","+body.substring(1))) {
+            var request = endpoint.POST(HttpRequest.BodyPublishers.ofString(malformed)).build();
+            assertEquals(400,http.send(request,HttpResponse.BodyHandlers.discarding()).statusCode());
+        }
+        for (String bearer : List.of(first,second)) send("/auth/me",null,bearer,200);
+        var response = http.send(endpoint.POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(204,response.statusCode());
+        assertAudit(response,"IAM_SESSIONS_REVOKED",user);
+        for (String bearer : List.of(first,second))
+            assertAudit(send("/auth/me",null,bearer,401),"IAM_ACCESS_REFUSED",null);
+        assertEquals("invalid_grant",json(member.send("/oauth/token",pending,null,400)).getString("error"));
+        String fresh = member.tokenFor("profile","").getString("access_token");
+        send("/auth/me",null,fresh,200);
+        send("/auth/logout",Map.of(),fresh,204);
+        send("/auth/me",null,fresh,401);
+    }
+
     private void verify() throws Exception {
         malformedRequests();
         var org = UUID.randomUUID();
@@ -1202,6 +1249,15 @@ public final class OAuthHttpsChecks {
         assertTrue(token.getInt("expires_in") > 0 && token.getInt("expires_in") <= 900);
         String bearer = token.getString("access_token");
         assertTrue(bearer.startsWith("v4.public."));
+        String binding = "UPDATE tt.oauth_interaction SET scope=? WHERE subject=? AND state=? AND phase='ISSUED'";
+        try {
+            sql(binding,"audit:read",user,state);
+            var refused = send("/auth/me",null,bearer,401);
+            assertAudit(refused,"IAM_ACCESS_REFUSED",null);
+            AccountApiChecks.problem(refused.body(),401,refused.headers());
+        } finally {
+            sql(binding,"profile",user,state);
+        }
         var ownerRoles = List.of("PROPRIETAIRE");
         var ownerPermissions = List.of("datasets:import", "datasets:protect", "datasets:read", "distributions:validate");
         AccountApiChecks.assertProfile(send("/auth/me", null, bearer, 200), user, org, ownerRoles, ownerPermissions);
