@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Signataire du registre, délai de validation, suivi en mémoire et nettoyage des fichiers orphelins. */
 class ValidationPartsTest {
+    private final UUID attempt = UUID.randomUUID();
     @TempDir Path directory;
 
     @Test
@@ -67,15 +68,15 @@ class ValidationPartsTest {
         var tracker = new ValidationTracker();
         var org = UUID.randomUUID();
         var distribution = UUID.randomUUID();
-        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(org, distribution));
+        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(org, distribution, attempt));
         assertEquals(new ValidationTracker.Status(true, null), tracker.status(distribution));
-        tracker.finish(distribution, Optional.of(ValidationFailure.Code.REFUSED));
+        tracker.finish(distribution, attempt, Optional.of(ValidationFailure.Code.REFUSED));
         assertEquals(new ValidationTracker.Status(false, "REFUSED"), tracker.status(distribution));
-        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(org, distribution), "créneau libéré");
+        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(org, distribution, attempt), "créneau libéré");
         assertEquals(new ValidationTracker.Status(true, null), tracker.status(distribution), "nouvelle tentative");
-        tracker.finish(distribution, Optional.empty());
+        tracker.finish(distribution, attempt, Optional.empty());
         assertEquals(new ValidationTracker.Status(false, null), tracker.status(distribution));
-        tracker.finish(distribution, Optional.of(ValidationFailure.Code.TIMEOUT));
+        tracker.finish(distribution, attempt, Optional.of(ValidationFailure.Code.TIMEOUT));
         assertEquals(new ValidationTracker.Status(false, null), tracker.status(distribution), "sans effet hors exécution");
     }
 
@@ -145,9 +146,9 @@ class ValidationPartsTest {
         UUID orgB = UUID.randomUUID();
         UUID lost = UUID.randomUUID();
         UUID other = UUID.randomUUID();
-        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(orgA, lost));
-        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(orgB, other));
-        assertEquals(ValidationTracker.Start.LIMIT_REACHED, tracker.tryStart(UUID.randomUUID(), UUID.randomUUID()),
+        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(orgA, lost, attempt));
+        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(orgB, other, attempt));
+        assertEquals(ValidationTracker.Start.LIMIT_REACHED, tracker.tryStart(UUID.randomUUID(), UUID.randomUUID(), attempt),
                 "deux validations au total");
 
         clock.advance(ValidationTracker.START_GRACE.minusSeconds(1));
@@ -156,7 +157,7 @@ class ValidationPartsTest {
         clock.advance(Duration.ofSeconds(2));
         assertFalse(tracker.isRunning(lost));
         assertEquals(new ValidationTracker.Status(false, "UNAVAILABLE"), tracker.status(lost));
-        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(orgA, lost), "revalidable");
+        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(orgA, lost, UUID.randomUUID()), "revalidable");
     }
 
     /** Une validation démarrée n'est jamais abandonnée par le garde-fou, même longue : seul finish la termine. */
@@ -166,13 +167,50 @@ class ValidationPartsTest {
         var tracker = new ValidationTracker(clock);
         UUID org = UUID.randomUUID();
         UUID distribution = UUID.randomUUID();
-        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(org, distribution));
-        tracker.started(distribution);
+        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(org, distribution, attempt));
+        assertTrue(tracker.started(distribution, attempt));
         clock.advance(Duration.ofHours(6));
         assertTrue(tracker.isRunning(distribution));
-        assertEquals(ValidationTracker.Start.DISTRIBUTION_BUSY, tracker.tryStart(org, distribution));
-        tracker.finish(distribution, Optional.empty());
+        assertEquals(ValidationTracker.Start.DISTRIBUTION_BUSY, tracker.tryStart(org, distribution, attempt));
+        tracker.finish(distribution, attempt, Optional.empty());
         assertEquals(new ValidationTracker.Status(false, null), tracker.status(distribution));
-        tracker.started(UUID.randomUUID());     // sans effet pour une validation inconnue
+        assertFalse(tracker.started(UUID.randomUUID(), attempt));     // sans effet pour une validation inconnue
+    }
+
+    @Test
+    void lateWorkerCannotClaimOrReleaseANewerAttempt() {
+        var clock = new ManualClock();
+        var tracker = new ValidationTracker(clock);
+        UUID org = UUID.randomUUID(), distribution = UUID.randomUUID(), next = UUID.randomUUID();
+        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(org, distribution, attempt));
+        clock.advance(ValidationTracker.START_GRACE.plusMillis(1));
+        assertFalse(tracker.started(distribution, attempt));
+        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(org, distribution, next));
+        assertFalse(tracker.started(distribution, attempt));
+        tracker.finish(distribution, attempt, Optional.empty());
+        tracker.dispatchFailed(distribution, attempt);
+        assertTrue(tracker.started(distribution, next));
+        tracker.dispatchFailed(distribution, next);
+        assertTrue(tracker.isRunning(distribution));
+        tracker.finish(distribution, next, Optional.empty());
+        assertFalse(tracker.isRunning(distribution));
+    }
+
+    @Test
+    void onlyOneWorkerCanClaimAnAttempt() throws Exception {
+        var tracker = new ValidationTracker();
+        UUID org = UUID.randomUUID(), distribution = UUID.randomUUID();
+        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(org, distribution, attempt));
+        var start = new java.util.concurrent.CyclicBarrier(2);
+        java.util.concurrent.Callable<Boolean> claim = () -> {
+            start.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            return tracker.started(distribution, attempt);
+        };
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var one = pool.submit(claim);
+            var two = pool.submit(claim);
+            assertNotEquals(one.get(), two.get());
+        }
+        assertTrue(tracker.isRunning(distribution));
     }
 }

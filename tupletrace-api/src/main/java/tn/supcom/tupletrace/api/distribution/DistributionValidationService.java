@@ -59,7 +59,7 @@ final class DistributionValidationService {
     private static final System.Logger LOG = System.getLogger(DistributionValidationService.class.getName());
 
     /** Validation acceptée : tout ce qu'il faut au travail asynchrone. */
-    record Accepted(ValidationSource source, DatasetSchema schema, AccessTokens.Identity who, UUID correlation) {}
+    record Accepted(ValidationSource source, DatasetSchema schema, AccessTokens.Identity who, UUID correlation, UUID attempt) {}
 
     private record Read(ValidationSource source, DatasetSchemaDefinition schema, boolean sameActor) {}
 
@@ -120,12 +120,13 @@ final class DistributionValidationService {
             LOG.log(System.Logger.Level.ERROR, "Distribution {0} : schéma enregistré refusé", distributionId);
             throw new DistributionException(Reason.UNAVAILABLE, "schéma refusé (intégrité)");
         }
-        switch (tracker.tryStart(organization, distributionId)) {
+        UUID attempt = UUID.randomUUID();
+        switch (tracker.tryStart(organization, distributionId, attempt)) {
             case DISTRIBUTION_BUSY -> throw new DistributionException(Reason.CONFLICT, "validation déjà en cours");
             case LIMIT_REACHED -> throw new DistributionException(Reason.TOO_MANY_REQUESTS, "limiteur de validations plein");
             case STARTED -> { }
         }
-        return new Accepted(source, schema, who, correlation);
+        return new Accepted(source, schema, who, correlation, attempt);
     }
 
     /**
@@ -136,10 +137,13 @@ final class DistributionValidationService {
      */
     Optional<Code> run(BusinessTransactions transactions, Accepted accepted) {
         var source = accepted.source();
-        tracker.started(source.distributionId());       // le travail a réellement démarré (garde-fou du tracker)
+        if (!tracker.started(source.distributionId(), accepted.attempt())) {
+            return Optional.of(Code.UNAVAILABLE);
+        }
         var files = new ArrayList<Path>();
         Code failure = null;
         try {
+            checkInterrupted();
             var available = resources.get();
             var deadline = clock.instant().plus(available.timeout());
             SigningKey key = Operations.run(transactions, "clé du registre",
@@ -150,6 +154,7 @@ final class DistributionValidationService {
             try (var marking = available.markingKey(source)) {
                 copies = available.generator().generate(source, accepted.schema(), marking, deadline, clock, files);
             }
+            checkInterrupted();
             if (clock.instant().isAfter(deadline)) {
                 throw new ValidationFailure(Code.TIMEOUT, "délai dépassé avant la transaction finale");
             }
@@ -176,9 +181,15 @@ final class DistributionValidationService {
             if (failure != null && failure != Code.OUTCOME_UNKNOWN) {
                 files.forEach(DistributionValidationService::deleteQuietly);
             }
-            tracker.finish(source.distributionId(), Optional.ofNullable(failure));
+            tracker.finish(source.distributionId(), accepted.attempt(), Optional.ofNullable(failure));
         }
         return Optional.ofNullable(failure);
+    }
+
+    static void checkInterrupted() {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new ValidationFailure(Code.UNAVAILABLE, "validation interrupted");
+        }
     }
 
     private void commit(BusinessTransactions transactions, Accepted accepted, RegistrySigner signer,

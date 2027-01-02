@@ -312,9 +312,9 @@ class DistributionValidationServiceTest {
         service.start(transactions, owner(), correlation, distribution);
         assertTrue(tracker.isRunning(distribution));
         assertEquals(Reason.CONFLICT, refused(() -> service.start(transactions, owner(), correlation, distribution)));
-        assertEquals(ValidationTracker.Start.LIMIT_REACHED, tracker.tryStart(org, UUID.randomUUID()));
-        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(UUID.randomUUID(), UUID.randomUUID()));
-        assertEquals(ValidationTracker.Start.LIMIT_REACHED, tracker.tryStart(UUID.randomUUID(), UUID.randomUUID()),
+        assertEquals(ValidationTracker.Start.LIMIT_REACHED, tracker.tryStart(org, UUID.randomUUID(), UUID.randomUUID()));
+        assertEquals(ValidationTracker.Start.STARTED, tracker.tryStart(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID()));
+        assertEquals(ValidationTracker.Start.LIMIT_REACHED, tracker.tryStart(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID()),
                 "deux au total");
     }
 
@@ -435,5 +435,38 @@ class DistributionValidationServiceTest {
         store.failRevocation = null;
         assertEquals(Reason.NOT_FOUND, refused(() -> service.revoke(transactions, owner(), correlation, distribution)));
         assertTrue(log.stream().noneMatch(line -> line.contains("audit")));
+    }
+
+    @Test
+    void dispatchFailurePreventsLateWorkAndPreservesTheRetry() {
+        var old = service.start(transactions, owner(), correlation, distribution);
+        tracker.dispatchFailed(distribution, old.attempt());
+        var retry = service.start(transactions, owner(), correlation, distribution);
+        log.clear();
+        assertEquals(Optional.of(Code.UNAVAILABLE), service.run(transactions, old));
+        assertTrue(log.isEmpty());
+        assertTrue(tracker.isRunning(distribution));
+        assertEquals(Optional.empty(), service.run(transactions, retry));
+        assertFalse(tracker.isRunning(distribution));
+    }
+
+    @Test
+    void interruptionBeforePublicationCleansFilesAndReleasesTheSlot() throws Exception {
+        var accepted = service.start(transactions, owner(), correlation, distribution);
+        var original = generator;
+        generator = (source, deadline, files) -> {
+            var generated = original.generate(source, deadline, files);
+            Thread.currentThread().interrupt();
+            return generated;
+        };
+        try {
+            assertEquals(Optional.of(Code.UNAVAILABLE), service.run(transactions, accepted));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        assertEquals(0, copyFiles());
+        assertFalse(tracker.isRunning(distribution));
+        assertTrue(store.entries.isEmpty());
     }
 }

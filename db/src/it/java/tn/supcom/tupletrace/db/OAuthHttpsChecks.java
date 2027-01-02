@@ -144,6 +144,41 @@ public final class OAuthHttpsChecks {
     }
 
     private void malformedRequests() throws Exception {
+        String document = "{\"email\":\"first@example.invalid\"}";
+        byte[] broken = document.getBytes(UTF_8);
+        broken[10] = (byte) 0xff;
+        for (byte[] invalid : List.of(broken, document.getBytes(java.nio.charset.StandardCharsets.UTF_16LE),
+                document.replace("first", "\\u0000").getBytes(UTF_8),
+                document.replace("first", "\\ud800").getBytes(UTF_8),
+                (document + " ".repeat(8193 - document.length())).getBytes(UTF_8))) {
+            var request = HttpRequest.newBuilder(URI.create(BASE + "/iam/access/request-reset"))
+                    .timeout(Duration.ofSeconds(15)).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(invalid)).build();
+            var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, response.statusCode());
+            AccountApiChecks.problem(response.body(), 400, response.headers());
+        }
+        var unsupported = HttpRequest.newBuilder(URI.create(BASE + "/iam/access/request-reset"))
+                .timeout(Duration.ofSeconds(15)).header("Content-Type", "application/json; charset=UTF-16")
+                .POST(HttpRequest.BodyPublishers.ofString(document)).build();
+        var refusal = http.send(unsupported, HttpResponse.BodyHandlers.ofString());
+        assertEquals(415, refusal.statusCode());
+        AccountApiChecks.problem(refusal.body(), 415, refusal.headers());
+        var boundary = HttpRequest.newBuilder(URI.create(BASE + "/iam/access/request-reset"))
+                .timeout(Duration.ofSeconds(15)).header("Content-Type", "application/json; charset=UTF-8")
+                .POST(HttpRequest.BodyPublishers.ofString(document + " ".repeat(8192 - document.length()))).build();
+        assertEquals(202, http.send(boundary, HttpResponse.BodyHandlers.discarding()).statusCode());
+        var ambiguous = HttpRequest.newBuilder(URI.create(BASE + "/auth/me"))
+                .timeout(Duration.ofSeconds(15)).header("Origin", "https://client.example.invalid")
+                .header("Access-Control-Request-Method", "GET")
+                .header("Access-Control-Request-Headers", "authorization")
+                .header("Access-Control-Request-Headers", "X-Forbidden")
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build();
+        var denied = http.send(ambiguous, HttpResponse.BodyHandlers.ofString());
+        assertEquals(403, denied.statusCode());
+        assertTrue(denied.headers().firstValue("Access-Control-Allow-Methods").isEmpty());
+        AccountApiChecks.problem(denied.body(), 403, denied.headers());
+
         for (String body : List.of("{\"email\":\"first@example.invalid\",\"email\":\"last@example.invalid\"}",
                 "{\"email\":\"first@example.invalid\"}{}", "{\"email\":null}")) {
             var request = HttpRequest.newBuilder(URI.create(BASE + "/iam/access/request-reset"))

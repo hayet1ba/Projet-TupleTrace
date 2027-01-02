@@ -348,4 +348,80 @@ class RequestCorrelationTest {
         assertThrows(IllegalStateException.class, () -> audit.filter(null, broken));
         assertNotEquals(RequestCorrelation.current(audit.request), RequestCorrelation.current(request()));
     }
+
+    @Test void replacingAnErrorDropsStaleMetadataAndKeepsProtocolHeaders() {
+        var mapper = new ProblemResponses();
+        mapper.request = request();
+        var headers = new MultivaluedHashMap<String, Object>();
+        var stale = Set.of("Content-Length", "Content-Encoding", "Content-Disposition", "Content-Language",
+                "ETag", "Last-Modified", "Content-Digest");
+        stale.forEach(name -> headers.putSingle(name, "obsolete"));
+        headers.putSingle("Retry-After", "60");
+        headers.putSingle("Vary", "Origin");
+        var entity = new ArrayList<Object>();
+        var response = stub(ContainerResponseContext.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getStatus" -> 429;
+            case "getHeaders" -> headers;
+            case "setEntity" -> {
+                entity.add(args[0]);
+                assertEquals(new jakarta.ws.rs.core.MediaType("application", "problem+json"), args[2]);
+                yield null;
+            }
+            default -> throw new AssertionError(method);
+        });
+        mapper.filter(null, response);
+        assertTrue(Collections.disjoint(stale, headers.keySet()));
+        assertEquals("60", headers.getFirst("Retry-After"));
+        assertEquals("Origin", headers.getFirst("Vary"));
+        assertEquals("no-store", headers.getFirst("Cache-Control"));
+        String id = RequestCorrelation.current(mapper.request).toString();
+        assertEquals(id, headers.getFirst(RequestCorrelation.HEADER));
+        assertEquals(List.of(ProblemResponses.body(429, id)), entity);
+    }
+
+    @Test void repeatedCorsFieldsCannotHideARejectedValue() {
+        var duplicate = stub(HttpServletRequest.class, (proxy, method, args) ->
+                Collections.enumeration(List.of("https://client.example.invalid", "https://other.invalid")));
+        assertNull(OAuthCors.singleHeader(duplicate, "Origin"));
+        assertFalse(OAuthCors.allowedHeaders("/api/auth/me", "GET",
+                Collections.enumeration(List.of("Authorization", "X-Download-Token"))));
+        assertTrue(OAuthCors.allowedHeaders("/api/auth/me", "GET",
+                Collections.enumeration(List.of("Authorization", "Content-Type"))));
+    }
+
+    @Test void jsonMediaTypeAcceptsOnlyUnambiguousUtf8() {
+        assertTrue(JsonMediaType.accepts("application/json"));
+        assertTrue(JsonMediaType.accepts("Application/JSON ; charset=\"UTF-8\""));
+        for (String suffix : List.of("; charset=utf-16", "; charset=utf-8; charset=utf-8", ";", "p")) {
+            assertFalse(JsonMediaType.accepts("application/json" + suffix));
+        }
+    }
+
+    @Test void unavailableDenialAuditReturnsACorrelatedProblem() {
+        var req = request();
+        var headers = new HashMap<String, String>();
+        var body = new java.io.StringWriter();
+        var response = stub(HttpServletResponse.class, (proxy, method, args) -> {
+            switch (method.getName()) {
+                case "setHeader" -> headers.put((String) args[0], (String) args[1]);
+                case "getHeader" -> { return headers.get(args[0]); }
+                case "getWriter" -> { return new java.io.PrintWriter(body); }
+                case "setContentType" -> assertEquals("application/problem+json", args[0]);
+                case "setStatus" -> assertEquals(503, args[0]);
+                case "flushBuffer" -> { }
+                default -> throw new AssertionError(method);
+            }
+            return null;
+        });
+        var auth = new AccountAuthentication() {
+            @Override void auditAnonymousDenial(UUID correlation) throws java.sql.SQLException {
+                throw new java.sql.SQLException("fixture-internal-detail");
+            }
+        };
+        var context = stub(HttpMessageContext.class, (proxy, method, args) -> true);
+        assertEquals(AuthenticationStatus.SEND_FAILURE, auth.validateRequest(req, response, context));
+        assertEquals(ProblemResponses.body(503, RequestCorrelation.current(req).toString()), body.toString());
+        assertEquals("no-store", headers.get("Cache-Control"));
+        assertFalse(headers.containsKey("WWW-Authenticate"));
+    }
 }

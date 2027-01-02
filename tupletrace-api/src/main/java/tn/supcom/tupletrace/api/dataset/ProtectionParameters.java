@@ -1,5 +1,6 @@
 package tn.supcom.tupletrace.api.dataset;
 
+import tn.supcom.tupletrace.api.JsonMediaType;
 import tn.supcom.tupletrace.api.dataset.DatasetProtectionException.Reason;
 import tn.supcom.tupletrace.api.dataset.ImportConfigParser.JsonNumber;
 import tn.supcom.tupletrace.qim.engine.MarkingParameters;
@@ -10,7 +11,6 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -61,18 +61,10 @@ record ProtectionParameters(int gamma) {
         if (bytes.length == 0) {
             return DEFAULT;
         }
-        if (!isJson(contentType)) {
+        if (!JsonMediaType.accepts(contentType)) {
             throw new DatasetProtectionException(Reason.NOT_JSON, "corps non JSON");
         }
         return parse(bytes);
-    }
-
-    static boolean isJson(String contentType) {
-        if (contentType == null) {
-            return false;
-        }
-        String type = contentType.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
-        return type.equals("application/json");
     }
 
     static ProtectionParameters parse(byte[] utf8) {

@@ -59,6 +59,7 @@ interface CopyGenerator {
             };
             var result = new ArrayList<Generated>(source.recipientIds().size());
             for (UUID recipient : source.recipientIds()) {
+                DistributionValidationService.checkInterrupted();
                 if (clock.instant().isAfter(deadline)) {
                     throw new ValidationFailure(Code.TIMEOUT, "délai dépassé pendant la génération");
                 }

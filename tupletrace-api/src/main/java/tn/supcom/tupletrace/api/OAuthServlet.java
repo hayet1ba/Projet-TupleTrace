@@ -72,6 +72,8 @@ public class OAuthServlet extends HttpServlet {
             } else if (route.equals("/api/oauth/token") && "POST".equals(req.getMethod())) {
                 token(req, res);
             } else {
+                res.setHeader("Allow", route.equals(INTERACTION) ? "GET, POST"
+                        : route.equals("/api/oauth/token") ? "POST" : "GET");
                 error(res, 405, "invalid_request");
             }
         } catch (OAuthError.Failure refusal) {
@@ -211,7 +213,7 @@ public class OAuthServlet extends HttpServlet {
 
     private void tokenCors(HttpServletRequest req, HttpServletResponse res) {
         res.addHeader("Vary", "Origin");
-        String origin = req.getHeader("Origin");
+        String origin = OAuthCors.singleHeader(req, "Origin");
         if (clients.acceptsOrigin(origin)) {
             res.setHeader("Access-Control-Allow-Origin", origin);
         }

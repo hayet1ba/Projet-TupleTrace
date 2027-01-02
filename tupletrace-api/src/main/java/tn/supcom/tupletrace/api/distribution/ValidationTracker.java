@@ -42,7 +42,7 @@ public class ValidationTracker {
     private static final System.Logger LOG = System.getLogger(ValidationTracker.class.getName());
 
     /** Validation en cours : son organisation, l'heure d'acceptation, et si le travail a réellement démarré. */
-    private record Entry(UUID organization, Instant acceptedAt, boolean started) {}
+    private record Entry(UUID organization, UUID attempt, Instant acceptedAt, boolean started) {}
 
     private final Map<UUID, Entry> running = new HashMap<>();
     private final Map<UUID, String> lastFailure = new HashMap<>();
@@ -57,9 +57,10 @@ public class ValidationTracker {
         this.clock = Objects.requireNonNull(clock);
     }
 
-    synchronized Start tryStart(UUID organization, UUID distribution) {
+    synchronized Start tryStart(UUID organization, UUID distribution, UUID attempt) {
         Objects.requireNonNull(organization);
         Objects.requireNonNull(distribution);
+        Objects.requireNonNull(attempt);
         abandonNeverStarted();
         if (running.containsKey(distribution)) {
             return Start.DISTRIBUTION_BUSY;
@@ -67,23 +68,34 @@ public class ValidationTracker {
         if (running.size() >= TOTAL || perOrganization.getOrDefault(organization, 0) >= PER_ORGANIZATION) {
             return Start.LIMIT_REACHED;
         }
-        running.put(distribution, new Entry(organization, clock.instant(), false));
+        running.put(distribution, new Entry(organization, attempt, clock.instant(), false));
         perOrganization.merge(organization, 1, Integer::sum);
         lastFailure.remove(distribution);
         return Start.STARTED;
     }
 
     /** Le travail asynchrone a réellement commencé : il ne sera plus abandonné par le garde-fou. */
-    synchronized void started(UUID distribution) {
-        running.computeIfPresent(distribution, (id, entry) -> new Entry(entry.organization(), entry.acceptedAt(), true));
+    synchronized boolean started(UUID distribution, UUID attempt) {
+        abandonNeverStarted();
+        var entry = running.get(distribution);
+        if (entry == null || entry.started() || !entry.attempt().equals(attempt)) return false;
+        running.put(distribution, new Entry(entry.organization(), attempt, entry.acceptedAt(), true));
+        return true;
+    }
+
+    // A dispatch error may arrive after the worker has already claimed the slot.
+    synchronized void dispatchFailed(UUID distribution, UUID attempt) {
+        var entry = running.get(distribution);
+        if (entry != null && !entry.started()) {
+            finish(distribution, attempt, Optional.of(ValidationFailure.Code.UNAVAILABLE));
+        }
     }
 
     /** Fin d'une validation : {@code failure} vide pour un succès. Sans effet si elle ne tournait pas. */
-    synchronized void finish(UUID distribution, Optional<ValidationFailure.Code> failure) {
-        var entry = running.remove(distribution);
-        if (entry == null) {
-            return;
-        }
+    synchronized void finish(UUID distribution, UUID attempt, Optional<ValidationFailure.Code> failure) {
+        var entry = running.get(distribution);
+        if (entry == null || !entry.attempt().equals(attempt)) return;
+        running.remove(distribution);
         perOrganization.computeIfPresent(entry.organization(), (key, count) -> count <= 1 ? null : count - 1);
         failure.ifPresentOrElse(code -> lastFailure.put(distribution, code.name()), () -> lastFailure.remove(distribution));
     }
@@ -107,7 +119,7 @@ public class ValidationTracker {
         for (UUID distribution : abandoned) {
             LOG.log(System.Logger.Level.ERROR, "Validation de la distribution {0} jamais démarrée : appel asynchrone"
                     + " refusé ou perdu ; créneau libéré, distribution laissée PENDING", distribution);
-            finish(distribution, Optional.of(ValidationFailure.Code.UNAVAILABLE));
+            finish(distribution, running.get(distribution).attempt(), Optional.of(ValidationFailure.Code.UNAVAILABLE));
         }
     }
 }

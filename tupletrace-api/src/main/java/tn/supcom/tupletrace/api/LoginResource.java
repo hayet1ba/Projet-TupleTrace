@@ -38,6 +38,8 @@ public class LoginResource {
     public Response login(InputStream body, @Context HttpServletRequest request) throws IOException {
         if (!legacyEnabled(System.getenv("TT_PROFILE"), request.getRemoteAddr(), request.getLocalAddr()))
             return response(404).build();
+        if (request.getQueryString() != null) return response(400).build();
+        if (!JsonMediaType.accepts(request.getContentType())) return response(415).build();
         byte[] bytes = body.readNBytes(8193);
         char[] password = null;
         try {
