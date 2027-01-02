@@ -1,0 +1,12 @@
+# Crée le contexte TLS local attendu par tls-local.cli, sur l'installation WildFly dédiée.
+# TT_TLS_KEYSTORE et TT_TLS_STORE_PASSWORD doivent être dans l'environnement du serveur : seules les expressions
+# sont enregistrées dans standalone.xml. Idempotent. Lancer ensuite tls-local.cli, puis recharger le serveur.
+if (outcome != success) of /subsystem=elytron/key-store=TupleTraceTLSKS:read-resource
+    /subsystem=elytron/key-store=TupleTraceTLSKS:add(path="${env.TT_TLS_KEYSTORE}",type=PKCS12,credential-reference={clear-text="${env.TT_TLS_STORE_PASSWORD}"})
+end-if
+if (outcome != success) of /subsystem=elytron/key-manager=TupleTraceTLSKM:read-resource
+    /subsystem=elytron/key-manager=TupleTraceTLSKM:add(key-store=TupleTraceTLSKS,credential-reference={clear-text="${env.TT_TLS_STORE_PASSWORD}"})
+end-if
+if (outcome != success) of /subsystem=elytron/server-ssl-context=TupleTraceTLSSSC:read-resource
+    /subsystem=elytron/server-ssl-context=TupleTraceTLSSSC:add(key-manager=TupleTraceTLSKM,protocols=["TLSv1.3"])
+end-if

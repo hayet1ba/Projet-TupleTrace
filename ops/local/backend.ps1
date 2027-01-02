@@ -1,16 +1,19 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('Backup','Migrate','Build','Start','Stop','Pool')][string]$Action,
+    [ValidateSet('dev-ab','lab')][string]$Target = 'dev-ab',
     [string]$WildFly = 'C:\TupleTrace-local\wildfly-42.0.0.Final',
     [string]$Configuration = "$env:LOCALAPPDATA\TupleTrace\backend-ab",
     [string]$TlsKeyStore = $env:TT_TLS_KEYSTORE,
     [string]$Archive = $env:TT_DEV_BACKUP_ARCHIVE,
+    [string]$PostgresBin = 'C:\TupleTrace-local\postgresql17\pgsql\bin',
     [switch]$WithRegistry,
     [switch]$WithReport,
     [switch]$WithSeal,
     [string]$SigningSecretFile
 )
 $ErrorActionPreference = 'Stop'
+$Target = $Target.ToLowerInvariant()
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $secretFile = Join-Path $Configuration 'secrets.clixml'
 $driver = Join-Path $repo 'db\target\wildfly-driver\postgresql.jar'
@@ -29,6 +32,11 @@ Get-ChildItem Env: | ForEach-Object {
     }
 }
 . (Join-Path $PSScriptRoot 'guards.ps1')
+Assert-DevTargetAction $Target $Action
+$targetPaths = @($WildFly,$Configuration)
+if ($Action -eq 'Start') { $targetPaths += @($TlsKeyStore,$SigningSecretFile | Where-Object { $_ }) }
+Assert-DevTargetPaths $Target $targetPaths
+$originalPath = $env:PATH
 
 function Invoke-Checked {
     param([string]$Program, [string[]]$Arguments)
@@ -89,6 +97,7 @@ try {
         'Backup' {
             $identity = Assert-DevDatabase
             Assert-DevStopped
+            Add-DevPostgresTools $PostgresBin
             $archivePath = Assert-ProtectedArchivePath $Archive $repo
             if ((Test-Path -LiteralPath $archivePath) -or (Test-Path -LiteralPath "$archivePath.validation.json")) {
                 throw 'Archive and validation receipt must be new'
@@ -115,9 +124,10 @@ try {
             Invoke-Checked '.\mvnw.cmd' @('-B','-ntp','-f','db/pom.xml','-Ppostgres-it','dependency:copy@prepare-wildfly-driver')
         }
         'Start' {
-            $null = Assert-DevDatabase
+            $null = Assert-DevDatabase $Target
             Assert-DevWildFly
             Assert-DevStopped
+            Assert-DevDeployments ([xml](Get-Content -Raw -LiteralPath (Join-Path $WildFly 'standalone\configuration\standalone.xml')))
             if (!(Test-Path -LiteralPath $war) -or !(Test-Path -LiteralPath $driver)) {
                 throw 'Run Build before Start'
             }
@@ -131,15 +141,13 @@ try {
             if (!(Test-Path -LiteralPath (Join-Path $env:TT_KEY_DIR 'marking.p12') -PathType Leaf)) {
                 throw 'The separate marking.p12 key store is required for dataset protection'
             }
-            foreach ($name in @('TT_TOKEN_ISSUER','TT_TOKEN_AUDIENCE')) {
-                if (![Environment]::GetEnvironmentVariable($name,'Process')) { throw "Required parameter is missing: $name" }
-            }
+            Assert-DevSettings
             $env:TT_PROFILE = 'production'
-            if ($env:TT_IAM_DELIVERY -eq 'local-outbox') { $env:TT_PROFILE = 'isolated-development' }
+            if ($env:TT_IAM_DELIVERY -ceq 'local-outbox') { $env:TT_PROFILE = 'isolated-development' }
             Start-DevWildFly
         }
         'Pool' {
-            $null = Assert-DevDatabase
+            $null = Assert-DevDatabase $Target
             Assert-DevManagement
             $client = Join-Path $WildFly 'bin\client\jboss-cli-client.jar'
             $cliConfig = Join-Path $WildFly 'bin\jboss-cli.xml'
@@ -158,6 +166,7 @@ try {
     }
 } finally {
     Pop-Location
+    $env:PATH = $originalPath
     foreach ($name in ($tupleTraceApplicationSecrets + $operatorSecrets)) {
         [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }

@@ -1,47 +1,153 @@
+# Closed catalog. Project, port and database are never accepted separately.
+function Get-DevTarget {
+    param([string]$Name)
+    switch -CaseSensitive ($Name) {
+        'dev-ab' { return @{ Name='dev-ab'; Project='tupletrace-dev-ab'; Port=5432; Database='tupletrace' } }
+        'lab' { return @{ Name='lab'; Project='tupletrace-lab'; Port=25432; Database='tupletrace_test' } }
+    }
+    throw 'Unknown development target'
+}
+
+# The disposable target stays in its own directory, and the others stay out of it.
+function Assert-DevTargetPaths {
+    param([string]$Target,[string[]]$Paths)
+    $null = Get-DevTarget $Target
+    if (!$env:LOCALAPPDATA) { throw 'LOCALAPPDATA is required' }
+    $root = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'TupleTrace-lab'))
+    foreach ($path in $Paths) {
+        if ($path -notmatch '^[A-Za-z]:[\\/]' -or $path -match '~') { throw 'Target paths must be absolute local paths' }
+        $full = [IO.Path]::GetFullPath($path)
+        $inside = $full.Equals($root,[StringComparison]::OrdinalIgnoreCase) -or
+            $full.StartsWith($root + '\',[StringComparison]::OrdinalIgnoreCase)
+        if ($inside -ne ($Target -ceq 'lab')) { throw 'Path does not belong to the selected target' }
+    }
+}
+
+function Assert-DevTargetAction {
+    param([string]$Target,[string]$Action)
+    $null = Get-DevTarget $Target
+    if ($Target -cne 'dev-ab' -and $Action -in 'Backup','Migrate') {
+        throw 'Backup and Migrate are limited to the default development target'
+    }
+}
+
 function Get-DevContainerId {
-    param([string]$Identity,[string]$Binding)
-    if ($Identity -cnotmatch '^[0-9a-f]{64}\|true\|tupletrace-dev-ab\|db$') {
+    param([string]$Identity,[string]$Binding,[string]$Target = 'dev-ab')
+    $expected = Get-DevTarget $Target
+    if ($Identity -cnotmatch ('^[0-9a-f]{64}\|true\|' + [regex]::Escape($expected.Project) + '\|db$')) {
         throw 'Unexpected development Compose container'
     }
-    if ($Binding -cne '127.0.0.1:5432') { throw 'Expected only the loopback development port' }
+    if ($Binding -cne "127.0.0.1:$($expected.Port)") { throw 'Expected only the loopback development port' }
     return $Identity.Split('|')[0]
 }
 
 function Assert-DevDatabase {
-    $container = 'tupletrace-dev-ab-db-1'
+    param([string]$Target = 'dev-ab')
+    $expected = Get-DevTarget $Target
+    $project = $expected.Project
+    $container = "$project-db-1"
     $dockerEndpoint = 'npipe:////./pipe/docker_engine'
     # Label filters avoid quoted Go-template expressions in Windows PowerShell 5.
-    $labels = @('--filter',"name=^/$container$",'--filter','label=com.docker.compose.project=tupletrace-dev-ab',
+    $labels = @('--filter',"name=^/$container$",'--filter',"label=com.docker.compose.project=$project",
         '--filter','label=com.docker.compose.service=db')
     $containerIds = @(& docker --host $dockerEndpoint ps --no-trunc --quiet @labels 2>$null)
     if ($LASTEXITCODE -ne 0 -or $containerIds.Count -ne 1 -or $containerIds[0] -cnotmatch '^[0-9a-f]{64}$') {
         throw 'Expected development container is unavailable'
     }
-    $identity = $containerIds[0] + '|true|tupletrace-dev-ab|db'
+    $identity = $containerIds[0] + "|true|$project|db"
     $binding = & docker --host $dockerEndpoint port $container '5432/tcp' 2>$null
     if ($LASTEXITCODE -ne 0) { throw 'Development binding is unavailable' }
-    $containerId = Get-DevContainerId $identity $binding
-    $env:TT_JDBC_URL = 'jdbc:postgresql://127.0.0.1:5432/tupletrace'
-    $null = & docker --host $dockerEndpoint exec $container pg_isready -q -h 127.0.0.1 -d tupletrace 2>$null
+    $containerId = Get-DevContainerId $identity $binding $Target
+    $env:TT_JDBC_URL = "jdbc:postgresql://127.0.0.1:$($expected.Port)/$($expected.Database)"
+    $null = & docker --host $dockerEndpoint exec $container pg_isready -q -h 127.0.0.1 -d $expected.Database 2>$null
     if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL is not ready' }
     return $containerId
 }
 
 function Assert-DevPoolResponse {
     param([string]$Json)
-    $result = $Json | ConvertFrom-Json -ErrorAction Stop
+    # The standalone CLI client prints this fixed notice before the JSON document.
+    $notice = '\AWarning! The CLI is running in a non-modular environment[^\r\n]*\r?\n'
+    $result = $Json -creplace $notice | ConvertFrom-Json -ErrorAction Stop
     if ($result.outcome -cne 'success' -or @($result.result).Count -ne 1 -or
         $result.result[0] -isnot [bool] -or !$result.result[0]) { throw 'Datasource connection failed' }
+}
+
+# Mirrors the application checks that would otherwise fail only at the first request.
+function Assert-DevSettings {
+    foreach ($name in 'TT_TOKEN_ISSUER','TT_TOKEN_AUDIENCE','TT_OAUTH_CALLBACKS') {
+        if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name,'Process'))) {
+            throw "Required parameter is missing: $name"
+        }
+    }
+    foreach ($callback in $env:TT_OAUTH_CALLBACKS.Trim() -split '\s+') {
+        $uri = $null
+        if ($callback.Length -gt 2048 -or $callback -cnotmatch '^https://[^/\\@?#*]+(/[^\\?#*]*)?$' -or
+            ![Uri]::TryCreate($callback,[UriKind]::Absolute,[ref]$uri) -or !$uri.Host) {
+            throw 'Invalid TT_OAUTH_CALLBACKS'
+        }
+    }
+    $timeout = $env:TT_VALIDATION_TIMEOUT_MINUTES
+    if (![string]::IsNullOrWhiteSpace($timeout) -and
+        ($timeout.Trim() -notmatch '^[0-9]{1,4}$' -or [int]$timeout -lt 1 -or [int]$timeout -gt 1440)) {
+        throw 'TT_VALIDATION_TIMEOUT_MINUTES must be between 1 and 1440'
+    }
+    $web = $env:TT_WEB_ROOT
+    if ($web -and ($web -notmatch '^[A-Za-z]:[\\/]' -or !(Test-Path -LiteralPath $web -PathType Container))) {
+        throw 'TT_WEB_ROOT must be an existing absolute directory'
+    }
+    $required = switch -CaseSensitive ($env:TT_IAM_DELIVERY) {
+        'smtp' { 'TT_IAM_LINK_ORIGIN','TT_IAM_FROM' }
+        'local-outbox' { 'TT_IAM_LINK_ORIGIN','TT_IAM_OUTBOX' }
+        'disabled' { }
+        default { if ($_) { throw 'Unknown TT_IAM_DELIVERY mode' } }
+    }
+    foreach ($name in $required) {
+        if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name,'Process'))) {
+            throw "Required parameter is missing: $name"
+        }
+    }
+}
+
+# Start copies the WAR to the deployment scanner. A deployment registered by jboss-cli under the
+# same name aborts the boot, and any other registered version would serve an outdated API.
+function Assert-DevDeployments {
+    param([xml]$Configuration)
+    $names = @($Configuration.SelectNodes('/*[local-name()="server"]/*[local-name()="deployments"]/*[local-name()="deployment"]') |
+        ForEach-Object { $_.GetAttribute('name') } | Where-Object { $_ -match '^tupletrace.*\.war$' })
+    if ($names.Count) { throw "Undeploy the registered TupleTrace archives first: $($names -join ', ')" }
+}
+
+# Appended, so that tools already on PATH keep their precedence.
+function Add-DevPostgresTools {
+    param([string]$Directory)
+    $tools = 'pg_dump','pg_restore','psql','pg_isready'
+    $missing = @($tools | Where-Object { !(Get-Command $_ -CommandType Application -ErrorAction SilentlyContinue) })
+    if (!$missing.Count) { return }
+    if ($Directory -notmatch '^[A-Za-z]:\\' -or $Directory.Contains(';')) {
+        throw 'PostgreSQL client tools require an absolute local directory'
+    }
+    foreach ($tool in $tools) {
+        if (!(Test-Path -LiteralPath (Join-Path $Directory "$tool.exe") -PathType Leaf)) {
+            throw "PostgreSQL client tool is missing: $tool"
+        }
+    }
+    $env:PATH = $env:PATH.TrimEnd(';') + ';' + $Directory
 }
 
 function Set-DevWildFlyEnvironment {
     param([Diagnostics.ProcessStartInfo]$Info)
     $info.EnvironmentVariables.Clear()
-    $allowed = @('SystemRoot','SystemDrive','ComSpec','PATH','PATHEXT','TEMP','TMP','JAVA_HOME',
+    # standalone.bat resolves its own directory only when OS is set.
+    $allowed = @('OS','SystemRoot','SystemDrive','ComSpec','PATH','PATHEXT','TEMP','TMP','JAVA_HOME',
         'LOCALAPPDATA','APPDATA','USERPROFILE',
         'TT_JDBC_URL','TT_TLS_KEYSTORE','TT_KEY_DIR','TT_DATASET_DIR','TT_PROFILE',
-        'TT_TOKEN_ISSUER','TT_TOKEN_AUDIENCE','TT_OAUTH_CALLBACKS')
-    if ($env:TT_IAM_DELIVERY -eq 'local-outbox') {
+        'TT_TOKEN_ISSUER','TT_TOKEN_AUDIENCE','TT_OAUTH_CALLBACKS',
+        'TT_VALIDATION_TIMEOUT_MINUTES','TT_WEB_ROOT')
+    if ($env:TT_IAM_DELIVERY -ceq 'smtp') {
+        $allowed += @('TT_IAM_DELIVERY','TT_IAM_LINK_ORIGIN','TT_IAM_FROM')
+    }
+    if ($env:TT_IAM_DELIVERY -ceq 'local-outbox') {
         $allowed += @('TT_IAM_DELIVERY','TT_IAM_LINK_ORIGIN','TT_IAM_OUTBOX')
     }
     foreach ($name in $allowed) {

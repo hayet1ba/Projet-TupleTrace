@@ -1,5 +1,6 @@
 {
   "vault": "C:\\TupleTrace-local\\operator\\sre.clixml",
+  "postgresBin": "C:\\TupleTrace-local\\postgresql17\\pgsql\\bin",
   "checkpoint": {
     "reader": "tt_audit_operator",
     "classpath": "C:\\example\\tupletrace-api\\target\\classes;C:\\example\\postgresql.jar",

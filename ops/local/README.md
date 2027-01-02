@@ -114,6 +114,39 @@ opérateur dépourvue de secrets et d'options d'exécution sans rapport avec
 la tâche. Ce nettoyage porte sur le catalogue connu. Pour WildFly,
 `guards.ps1` reconstruit l'environnement enfant sur liste blanche.
 
+### Cibles du lanceur
+
+`-Target` choisit une entrée d'un catalogue fermé dans `guards.ps1`. Projet, port et base ne se règlent pas
+séparément. Toute autre valeur est refusée, et seule la liaison `127.0.0.1` est acceptée.
+
+| Cible | Projet Compose | Port | Base | Répertoires |
+|---|---|---|---|---|
+| `dev-ab` (défaut) | `tupletrace-dev-ab` | 5432 | `tupletrace` | inchangés, hors de `TupleTrace-lab` |
+| `lab` | `tupletrace-lab` | 25432 | `tupletrace_test` | tous sous `%LOCALAPPDATA%\TupleTrace-lab` |
+
+`lab` sert aux essais jetables avec des données et secrets fictifs. Ses répertoires WildFly, configuration,
+TLS et coffre de signature doivent se trouver sous `TupleTrace-lab`, à créer sans héritage d'ACL. Passer
+`-Configuration` et `-WildFly` explicitement. `Backup` et `Migrate` y sont refusés. Appliquer les migrations avec
+`flyway:migrate` sur l'URL du laboratoire. Les ports WildFly restent 8080, 8443 et 9990 : une seule instance
+à la fois.
+
+### Réglages contrôlés avant Start
+
+| Variable | Contrôle |
+|---|---|
+| `TT_TOKEN_ISSUER`, `TT_TOKEN_AUDIENCE` | Obligatoires |
+| `TT_OAUTH_CALLBACKS` | Obligatoire. URI HTTPS séparées par des espaces, sans identifiants, requête ni fragment. Sans elle, l'application démarre mais aucune connexion OAuth n'est possible. |
+| `TT_VALIDATION_TIMEOUT_MINUTES` | Facultative, de 1 à 1440 |
+| `TT_WEB_ROOT` | Facultative, répertoire absolu existant |
+| `TT_IAM_DELIVERY` | Absente, `disabled`, `local-outbox` ou `smtp`, avec les variables du mode choisi |
+
+Start refuse aussi un WildFly où une archive `tupletrace*.war` a été enregistrée par `jboss-cli`
+(par exemple par `ops/scripts/wildfly.ps1`) : le serveur s'arrêterait sur une ressource en double, ou servirait une
+ancienne version. Retirer ces archives avec `undeploy` avant Start.
+
+Backup, Purge et Health utilisent les outils PostgreSQL du `PATH`. À défaut, le lanceur ajoute pour la durée de
+l'action le répertoire `-PostgresBin` (ou `postgresBin` dans la configuration des tâches planifiées).
+
 ### Sélection des secrets pour Start
 
 | Variable | Usage | Quand la fournir |
@@ -218,7 +251,7 @@ le volume, le conteneur et les magasins précédents.
    puis exécuter `flyway:validate`. Déployer, tester TLS et le
    pool, et qualifier une sauvegarde/restauration avant usage.
 4. Adapter et requalifier les gardes du lanceur pour ce profil dans une revue
-   distincte. Le lanceur livré reste limité à l'instance historique. Les
+   distincte. Le catalogue livré ne contient que `dev-ab` et `lab`. Les
    bases sur 55432 et 55433 gardent leur usage de qualification.
 
 Avant Start, placer le magasin de marquage distinct `marking.p12` dans

@@ -17,8 +17,162 @@ $checks++
 Reject { Get-DevContainerId $target '127.0.0.1:55432' }
 Reject { Get-DevContainerId "$id|true|tupletrace-it-c|db" '127.0.0.1:5432' }
 Reject { Get-DevContainerId "$id|true|tupletrace-dev-ab|other" '127.0.0.1:5432' }
+function Assert-Refusal([string]$Message, [scriptblock]$Operation) {
+    try { & $Operation | Out-Null } catch {
+        if ($_.Exception.Message -cne $Message) { throw "Unexpected refusal: $($_.Exception.Message)" }
+        $script:checks++
+        return
+    }
+    throw "Expected refusal at line $($Operation.Ast.Extent.StartLineNumber)"
+}
+
+# L7-T01..T03: closed target catalog, loopback binding and no mixing between targets.
+$lab = "$id|true|tupletrace-lab|db"
+if ((Get-DevContainerId $lab '127.0.0.1:25432' 'lab') -ne $id) { throw 'Lab target rejected' }
+$checks++
+foreach ($name in '','LAB','Dev-Ab','tupletrace-lab','dev-de-next') {
+    Assert-Refusal 'Unknown development target' { Get-DevTarget $name }
+    Assert-Refusal 'Unknown development target' { Assert-DevDatabase $name }
+}
+$wrongProject = 'Unexpected development Compose container'
+$wrongBinding = 'Expected only the loopback development port'
+Assert-Refusal $wrongProject { Get-DevContainerId $target '127.0.0.1:25432' 'lab' }
+Assert-Refusal $wrongProject { Get-DevContainerId $lab '127.0.0.1:5432' }
+Assert-Refusal $wrongProject { Get-DevContainerId "$id|true|tupletrace-lab2|db" '127.0.0.1:25432' 'lab' }
+foreach ($binding in '127.0.0.1:5432','127.0.0.1:15432','0.0.0.0:25432','[::]:25432','192.168.1.2:25432','') {
+    Assert-Refusal $wrongBinding { Get-DevContainerId $lab $binding 'lab' }
+}
+Assert-Refusal $wrongBinding { Get-DevContainerId $target '0.0.0.0:5432' }
+
+# L7-T04..T06: target directories and restricted actions. Paths are only compared, never opened.
+$labRoot = Join-Path $env:LOCALAPPDATA 'TupleTrace-lab'
+$mixed = 'Path does not belong to the selected target'
+Assert-DevTargetPaths 'lab' "$labRoot\wildfly",$labRoot
+Assert-DevTargetPaths 'dev-ab' "$env:LOCALAPPDATA\TupleTrace\backend-ab",'C:\TupleTrace-local\wildfly-42.0.0.Final'
+$checks += 2
+foreach ($path in "$env:LOCALAPPDATA\TupleTrace\backend-ab","$labRoot-other","$labRoot\..\TupleTrace\backend-ab") {
+    Assert-Refusal $mixed { Assert-DevTargetPaths 'lab' $path }
+}
+Assert-Refusal $mixed { Assert-DevTargetPaths 'lab' "$labRoot\wildfly",'C:\TupleTrace-local\wildfly-42.0.0.Final' }
+Assert-Refusal $mixed { Assert-DevTargetPaths 'dev-ab' "$labRoot\wildfly" }
+foreach ($path in '.\lab','C:lab','\\server\lab','C:\TUPLET~1\lab') {
+    Assert-Refusal 'Target paths must be absolute local paths' { Assert-DevTargetPaths 'lab' $path }
+}
+foreach ($action in 'Backup','Migrate') {
+    Assert-DevTargetAction 'dev-ab' $action
+    Assert-Refusal 'Backup and Migrate are limited to the default development target' { Assert-DevTargetAction 'lab' $action }
+}
+foreach ($action in 'Build','Start','Stop','Pool') { Assert-DevTargetAction 'lab' $action }
+$checks += 2
+
+# L7-T13: archives registered by jboss-cli conflict with the scanner used by Start.
+function New-ServerXml([string]$Deployments) { [xml]"<server xmlns=`"urn:jboss:domain:20.0`">$Deployments</server>" }
+Assert-DevDeployments (New-ServerXml '')
+Assert-DevDeployments (New-ServerXml '<deployments><deployment name="other.war"/></deployments>')
+$checks += 2
+Assert-Refusal 'Undeploy the registered TupleTrace archives first: tupletrace.war, tupletrace-0.1.0.war' {
+    Assert-DevDeployments (New-ServerXml ('<deployments><deployment name="tupletrace.war" enabled="false"/>' +
+        '<deployment name="tupletrace-0.1.0.war"/></deployments>'))
+}
+
+function Test-LauncherSettings {
+    $names = 'TT_TOKEN_ISSUER','TT_TOKEN_AUDIENCE','TT_OAUTH_CALLBACKS','TT_VALIDATION_TIMEOUT_MINUTES',
+        'TT_WEB_ROOT','TT_IAM_DELIVERY','TT_IAM_LINK_ORIGIN','TT_IAM_FROM','TT_IAM_OUTBOX','PATH'
+    $saved = @{}
+    foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name,'Process') }
+    $valid = @{
+        TT_TOKEN_ISSUER='fixture'; TT_TOKEN_AUDIENCE='fixture'
+        TT_OAUTH_CALLBACKS='https://client.example.invalid/oauth/callback  https://localhost:5173/cb'
+    }
+    function Use-Settings([hashtable]$Change) {
+        foreach ($name in $names | Where-Object { $_ -ne 'PATH' }) {
+            $value = if ($Change.ContainsKey($name)) { $Change[$name] } else { $valid[$name] }
+            [Environment]::SetEnvironmentVariable($name,$value,'Process')
+        }
+    }
+    $info = New-Object Diagnostics.ProcessStartInfo
+    try {
+        # L7-T07..T10: refuse settings that would leave the application running but unusable.
+        Use-Settings @{}
+        Assert-DevSettings
+        $script:checks++
+        foreach ($name in $valid.Keys) {
+            foreach ($value in $null,'  ') {
+                Use-Settings @{ $name=$value }
+                Assert-Refusal "Required parameter is missing: $name" { Assert-DevSettings }
+            }
+        }
+        foreach ($value in 'http://localhost/cb','https://user@localhost/cb','https://localhost/cb?x=1',
+            'https://localhost/cb#x','https://*.example.invalid/cb','/cb','https://localhost/cb javascript:x') {
+            Use-Settings @{ TT_OAUTH_CALLBACKS=$value }
+            Assert-Refusal 'Invalid TT_OAUTH_CALLBACKS' { Assert-DevSettings }
+        }
+        foreach ($value in '1','1440',' 45 ') { Use-Settings @{ TT_VALIDATION_TIMEOUT_MINUTES=$value }; Assert-DevSettings }
+        foreach ($value in '0','1441','-5','1.5','99999999999','abc') {
+            Use-Settings @{ TT_VALIDATION_TIMEOUT_MINUTES=$value }
+            Assert-Refusal 'TT_VALIDATION_TIMEOUT_MINUTES must be between 1 and 1440' { Assert-DevSettings }
+        }
+        foreach ($value in 'www','\\server\www',(Join-Path $PSScriptRoot 'missing-web-root')) {
+            Use-Settings @{ TT_WEB_ROOT=$value }
+            Assert-Refusal 'TT_WEB_ROOT must be an existing absolute directory' { Assert-DevSettings }
+        }
+        foreach ($value in 'SMTP','mail','Disabled') {
+            Use-Settings @{ TT_IAM_DELIVERY=$value }
+            Assert-Refusal 'Unknown TT_IAM_DELIVERY mode' { Assert-DevSettings }
+        }
+        Use-Settings @{ TT_IAM_DELIVERY='smtp'; TT_IAM_LINK_ORIGIN='https://localhost' }
+        Assert-Refusal 'Required parameter is missing: TT_IAM_FROM' { Assert-DevSettings }
+        Use-Settings @{ TT_IAM_DELIVERY='local-outbox'; TT_IAM_LINK_ORIGIN='https://localhost' }
+        Assert-Refusal 'Required parameter is missing: TT_IAM_OUTBOX' { Assert-DevSettings }
+
+        # L7-T11: the child receives the optional settings, and mail settings only for the selected mode.
+        $mail = @{ TT_IAM_LINK_ORIGIN='https://localhost'; TT_IAM_FROM='a@example.invalid'; TT_IAM_OUTBOX='C:\Fixture' }
+        foreach ($case in @(
+            @{ mode=$null; sent=@() }
+            @{ mode='disabled'; sent=@() }
+            @{ mode='smtp'; sent='TT_IAM_DELIVERY','TT_IAM_LINK_ORIGIN','TT_IAM_FROM' }
+            @{ mode='local-outbox'; sent='TT_IAM_DELIVERY','TT_IAM_LINK_ORIGIN','TT_IAM_OUTBOX' }
+        )) {
+            Use-Settings ($mail + @{ TT_IAM_DELIVERY=$case.mode; TT_VALIDATION_TIMEOUT_MINUTES='45'; TT_WEB_ROOT=$PSScriptRoot })
+            Assert-DevSettings
+            Set-DevWildFlyEnvironment $info
+            if ($info.EnvironmentVariables['OS'] -cne 'Windows_NT') { throw 'L7-T11 standalone.bat requires OS' }
+            if ($info.EnvironmentVariables['TT_VALIDATION_TIMEOUT_MINUTES'] -cne '45' -or
+                $info.EnvironmentVariables['TT_WEB_ROOT'] -cne $PSScriptRoot) { throw 'L7-T11 optional setting lost' }
+            $sent = @($names -like 'TT_IAM_*' | Where-Object { $info.EnvironmentVariables.ContainsKey($_) })
+            if (Compare-Object @($case.sent) $sent) { throw 'L7-T11 unexpected mail settings' }
+            $script:checks++
+        }
+
+        # L7-T12: no silent fallback when the PostgreSQL client tools are absent.
+        function Get-Command {}
+        function Test-Path($LiteralPath, $PathType) { $LiteralPath -notlike '*\incomplete\psql.exe' }
+        $env:PATH = 'C:\Fixture'
+        foreach ($path in '','tools','\\server\tools','C:\one;C:\two') {
+            Assert-Refusal 'PostgreSQL client tools require an absolute local directory' { Add-DevPostgresTools $path }
+        }
+        Assert-Refusal 'PostgreSQL client tool is missing: psql' { Add-DevPostgresTools 'C:\incomplete' }
+        if ($env:PATH -cne 'C:\Fixture') { throw 'L7-T12 PATH changed by a refusal' }
+        Add-DevPostgresTools 'C:\tools'
+        if ($env:PATH -cne 'C:\Fixture;C:\tools') { throw 'L7-T12 tools must not take precedence' }
+        function Get-Command { 'found' }
+        Add-DevPostgresTools 'C:\other'
+        if ($env:PATH -cne 'C:\Fixture;C:\tools') { throw 'L7-T12 PATH changed without need' }
+        $script:checks += 2
+    } finally {
+        foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name,$saved[$name],'Process') }
+    }
+}
+Test-LauncherSettings
+'L7-T01..T13 target and launcher setting checks passed'
+
 Assert-DevPoolResponse '{"outcome":"success","result":[true]}'
 $checks++
+$notice = "Warning! The CLI is running in a non-modular environment and cannot load commands.`r`n"
+Assert-DevPoolResponse ($notice + '{"outcome":"success","result":[true]}')
+$checks++
+Reject { Assert-DevPoolResponse ($notice + '{"outcome":"success","result":[false]}') }
+Reject { Assert-DevPoolResponse ("Other output`r`n" + '{"outcome":"success","result":[true]}') }
 Reject { Assert-DevPoolResponse '{"outcome":"success","result":[false]}' }
 Reject { Assert-DevPoolResponse '{"outcome":"success","result":["true"]}' }
 Reject { Assert-DevPoolResponse '{"outcome":"failed","result":[true]}' }
