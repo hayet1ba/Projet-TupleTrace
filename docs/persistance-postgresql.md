@@ -14,7 +14,7 @@ avec `tt_migrator`. WildFly utilise `tt_app` via la datasource JTA
 | V2, V4 | `signing_key_version` | Version par organisation et usage, unicité conditionnelle de la clé active |
 | V3, V8, V11, V13, V15, V18, V20 | `audit_event` | Journal en ajout seul, ordre et intégrité de la chaîne, contrôle historique de l'acteur à l'écriture |
 | V5 à V7 | `password_credential`, `login_failure`, `revoked_access_token`, `totp_factor` | Références de comptes, échéances, compteur TOTP et accès par fonctions selon l'opération |
-| V9, V11, V13, V17, V19, V20 | `oauth_interaction`, `oauth_code`, `interaction_budget` | Code unique par interaction, échéances, cascade code/interaction et états contrôlés par les fonctions SQL |
+| V9, V11, V13, V17, V19, V20, V22 | `oauth_interaction`, `oauth_code`, `interaction_budget` | Code unique par interaction, échéances, cascade code/interaction et [contrôle de session par jti](iam-sessions.md) |
 | V10, V21 | `dataset`, `dataset_schema`, `dataset_attribute`, `dataset_version` | Clés composites organisation/jeu/schéma, versions historiques en ajout seul, référence de stockage unique par table, métadonnées de marquage compatibles avec Java |
 | V12 | `dataset_protection` | Source et version dérivée du même jeu, vérification directe de la relation et de la cohérence du schéma et du nombre de lignes |
 | V13 | `iam_ticket` | Tickets associés aux comptes, consommés via les fonctions dédiées |

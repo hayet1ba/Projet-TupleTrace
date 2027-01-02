@@ -90,7 +90,7 @@ class PostgresIT {
         var migrations = flyway.info().all();
         var versions = java.util.Arrays.stream(migrations).filter(m -> m.getVersion() != null)
                 .map(m -> m.getVersion().getVersion()).collect(java.util.stream.Collectors.toSet());
-        for (int i = 1; i <= 21; i++) assertTrue(versions.contains(Integer.toString(i)), "Missing V" + i);
+        for (int i = 1; i <= 22; i++) assertTrue(versions.contains(Integer.toString(i)), "Missing V" + i);
         assertEquals(migrations.length, initialMigrations);
         for (var migration : migrations) assertTrue(migration.getState().isResolved() && migration.getState().isApplied());
         flyway.validate();
@@ -183,6 +183,39 @@ class PostgresIT {
     void oauthPersistenceOnDisposablePostgres() throws Exception {
         try (var admin = migrator()) {
             new OAuthPersistenceChecks(this::application, admin).verify();
+        }
+    }
+
+    @Test
+    void oauthSessionRequiresItsOriginalAccountAndConfirmedFactor() throws SQLException {
+        UUID org = UUID.randomUUID(), user = UUID.randomUUID(), other = UUID.randomUUID();
+        UUID factor = UUID.randomUUID(), jti = UUID.randomUUID();
+        var time = java.time.Instant.now().minusSeconds(1).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        var proof = new tn.supcom.tupletrace.security.TotpFactor.Proof(factor,time);
+        var strongAt = java.sql.Timestamp.from(time);
+        var expiry = java.sql.Timestamp.from(time.plusSeconds(900));
+        String check = "SELECT tt.iam_token_current(?,?,?,?,'profile',?,?,?)";
+        try (var db = migrator()) {
+            db.setAutoCommit(false);
+            execute(db,"INSERT INTO tt.organization(id,name,status) VALUES (?,'Session MFA','ACTIVE')",org);
+            for (UUID id : java.util.List.of(user,other)) {
+                execute(db,"INSERT INTO tt.app_user(id,organization_id,email,status) VALUES (?,?,?,'ACTIVE')",
+                        id,org,id+"@example.invalid");
+            }
+            execute(db,"INSERT INTO tt.totp_factor(user_id,factor_id,ciphertext) VALUES (?,?,?)",user,factor,new byte[48]);
+            UUID code = OAuthSessionFixture.consumed(db,user,org,"profile",proof);
+            assertEquals("t",scalar(db,"SELECT tt.oauth_attach(?,?,?)",code,jti,expiry));
+            assertEquals("f",scalar(db,check,jti,user,org,expiry,factor,strongAt,false));
+            execute(db,"UPDATE tt.totp_factor SET last_step=1 WHERE user_id=?",user);
+            assertEquals("t",scalar(db,check,jti,user,org,expiry,factor,strongAt,false));
+            assertEquals("f",scalar(db,check,jti,other,org,expiry,null,null,false));
+            assertEquals("f",scalar(db,check,jti,user,UUID.randomUUID(),expiry,factor,strongAt,false));
+            assertEquals("f",scalar(db,check,jti,user,org,expiry,UUID.randomUUID(),strongAt,false));
+            assertEquals("f",scalar(db,check,jti,user,org,expiry,factor,java.sql.Timestamp.from(time.minusSeconds(1)),false));
+            assertEquals("f",scalar(db,check,jti,user,org,expiry,factor,strongAt,true));
+            execute(db,"DELETE FROM tt.totp_factor WHERE user_id=?",user);
+            assertEquals("f",scalar(db,check,jti,user,org,expiry,factor,strongAt,false));
+            db.rollback();
         }
     }
 
@@ -544,13 +577,14 @@ class PostgresIT {
     }
 
     @Test
-    void iamV13DefinersAndTicketPrivilegesAreRestricted() throws SQLException {
+    void iamDefinersAndTicketPrivilegesAreRestricted() throws SQLException {
         try(var db=migrator()) {
             assertEquals("f",scalar(db,"SELECT has_table_privilege('tt_app','tt.iam_ticket','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')"));
             assertEquals("f",scalar(db,"SELECT EXISTS(SELECT FROM information_schema.columns WHERE table_schema='tt' AND table_name='iam_ticket' AND column_name IN ('token','code','secret'))"));
             for(String signature:java.util.List.of(
                     "tt.iam_admit_reset(inet)","tt.iam_admit_redeem(inet)","tt.iam_ticket_ready(text,bytea)","tt.oauth_issue(uuid,bytea,bytea)",
                     "tt.iam_mark_recovery(uuid,bytea)","tt.iam_code_evidence(uuid)",
+                    "tt.iam_token_current(uuid,uuid,uuid,timestamptz,text,uuid,timestamptz,boolean)",
                     "tt.iam_admin(uuid,uuid,uuid,timestamptz,text,uuid,text,text,bytea,uuid)",
                     "tt.iam_session_current(uuid,timestamptz)","tt.iam_reset_request(text,bytea,uuid)",
                     "tt.iam_redeem(text,bytea,bytea,bytea,uuid)",

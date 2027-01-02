@@ -214,7 +214,7 @@ le volume, le conteneur et les magasins précédents.
    Vérifier le nom et le volume créés et la liaison à la boucle locale.
 3. Préparer un répertoire standalone séparé, des ports WildFly libres et des
    magasins exclusivement neufs. Préparer Flyway sur l'URL locale exacte de
-   la nouvelle base, appliquer les migrations V1 à V21 de `db/migration`
+   la nouvelle base, appliquer les migrations V1 à V22 de `db/migration`
    puis exécuter `flyway:validate`. Déployer, tester TLS et le
    pool, et qualifier une sauvegarde/restauration avant usage.
 4. Adapter et requalifier les gardes du lanceur pour ce profil dans une revue

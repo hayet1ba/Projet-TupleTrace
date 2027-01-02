@@ -395,7 +395,17 @@ public final class AccountApiChecks {
         token = concurrentLogin(accepted);
         assertProfile(request("/auth/me", null, token, 200), user, org, "AUDITEUR");
         var signer = tokens(Clock.systemUTC());
-        String auditToken = signer.issueOAuth(operator,user,org,signer.verify(token).proof(),"audit:read");
+        var proof = signer.verify(token).proof();
+        String auditToken;
+        operator.setAutoCommit(false);
+        try {
+            UUID code = OAuthSessionFixture.consumed(operator,user,org,"audit:read",proof);
+            auditToken = signer.issueOAuth(operator,code,user,org,proof,"audit:read").value();
+            operator.commit();
+        } finally {
+            operator.rollback();
+            operator.setAutoCommit(true);
+        }
         var page = request("/audit?limit=1",null,auditToken,200);
         try (var reader = Json.createReader(new StringReader(page.body()))) {
             var entries = reader.readArray();
