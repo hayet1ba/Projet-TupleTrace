@@ -543,6 +543,23 @@ public final class AccountApiChecks {
         request("/private", null, second, 401);
         login(email, password, 202);
         login(email, password, TotpFactor.code(seed,step()), 401);
+        byte[] replacement = enroll(user);
+        // Alter one tag byte in this disposable fixture. GCM must fail before accepting the step.
+        String flipTag = "UPDATE tt.totp_factor SET ciphertext=set_byte(ciphertext,47,"
+                + "get_byte(ciphertext,47) # 1) WHERE user_id=?";
+        update(flipTag, user);
+        try {
+            credentials(email, password, TotpFactor.code(replacement, step()), 503);
+        } finally {
+            update(flipTag, user);
+        }
+        try {
+            String renewed = login(email, password, TotpFactor.code(replacement, step()), 200);
+            request("/auth/me", null, renewed, 200);
+            request("/auth/me", null, second, 401);
+        } finally {
+            java.util.Arrays.fill(replacement, (byte) 0);
+        }
         for (int n = 0; n < 21; n++) {
             String json = Json.createObjectBuilder().add("email", UUID.randomUUID()+"@example.invalid")
                     .add("password", password).build().toString();

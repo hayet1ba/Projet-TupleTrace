@@ -100,6 +100,7 @@ final class AccessKeyScenario {
         String newId = visible.getLast().get("kid");
         assertNotEquals(firstId, newId);
         assertEquals(subject, service.verify(original).subject());
+        rejectMismatchedCertificate(service, subject, firstId, newId);
         String current = service.issue(subject);
         assertEquals(subject, service().verify(current).subject());
 
@@ -112,10 +113,39 @@ final class AccessKeyScenario {
         }
         assertThrows(IllegalArgumentException.class, () -> service.verify(original));
         assertEquals(1, service.jwks().get("keys").size());
-        assertEquals(0, operator("revoke", newId).waitFor());
+        var admitted = service.verify(current);
+        assertEquals(UUID.fromString(newId), admitted.signingKeyId());
+        try (var app = runtime.getConnection()) {
+            assertTrue(AccessTokens.isCurrent(app, admitted));
+            assertFalse(AccessTokens.isCurrent(app, new AccessTokens.Identity(subject, admitted.tokenId(),
+                    admitted.expiresAt(), null, null)));
+            assertEquals(0, operator("revoke", newId).waitFor());
+            assertFalse(AccessTokens.isCurrent(app, admitted));
+        }
         assertThrows(IllegalArgumentException.class, () -> service.verify(current));
         assertTrue(service.jwks().get("keys").isEmpty());
         assertThrows(IllegalStateException.class, () -> service.issue(subject));
+    }
+
+    private void rejectMismatchedCertificate(AccessTokens service, UUID subject, String oldId, String activeId)
+            throws Exception {
+        String alias = "paseto-" + activeId;
+        var file = directory.resolve(alias + ".p12");
+        byte[] original = java.nio.file.Files.readAllBytes(file);
+        char[] secret = password.toCharArray();
+        try {
+            var active = java.security.KeyStore.getInstance(file.toFile(), secret);
+            var prior = java.security.KeyStore.getInstance(directory.resolve("paseto-" + oldId + ".p12").toFile(), secret);
+            active.setKeyEntry(alias, active.getKey(alias, secret), secret,
+                    new java.security.cert.Certificate[]{prior.getCertificate("paseto-" + oldId)});
+            try (var output = java.nio.file.Files.newOutputStream(file)) {
+                active.store(output, secret);
+            }
+            assertThrows(java.security.GeneralSecurityException.class, () -> service.issue(subject));
+        } finally {
+            java.util.Arrays.fill(secret, (char) 0);
+            java.nio.file.Files.write(file, original);
+        }
     }
 
     private static void change(Connection db, String sql, Object... args) throws SQLException {
@@ -138,11 +168,20 @@ final class AccessKeyScenario {
             assertThrows(IllegalArgumentException.class, () -> service.verify(first.value()));
             var other = service.issueOAuth(app,second,user,org,null,null);
             app.commit();
-            assertEquals(user,service.verify(first.value()).subject());
+            var admitted = service.verify(first.value());
+            assertEquals(user, admitted.subject());
             assertEquals("",service.verify(other.value()).oauthScope());
 
             admin.setAutoCommit(false);
             try {
+                try (var revoke = admin.prepareStatement("SELECT tt.revoke_access_key(?)")) {
+                    revoke.setObject(1, admitted.signingKeyId());
+                    revoke.execute();
+                    assertFalse(AccessTokens.isCurrent(admin, admitted));
+                    assertTrue(AccessTokens.isCurrent(app, admitted));
+                    admin.rollback();
+                    assertTrue(AccessTokens.isCurrent(admin, admitted));
+                }
                 for (String mutation : List.of("token_expiry=now()-interval '1 second'",
                         "token_expiry=token_expiry+interval '1 second'", "token_id=gen_random_uuid()")) {
                     change(admin,"UPDATE tt.oauth_code SET " + mutation + " WHERE id=?",code);

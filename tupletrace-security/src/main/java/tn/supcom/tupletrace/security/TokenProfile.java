@@ -108,7 +108,7 @@ final class TokenProfile {
             String scope = fields.get("scope");
             if (scope != null && (!fields.containsKey("org") || !OAuthScopes.canonical(scope))) throw invalid();
             return new AccessTokens.Identity(uuid(fields.get("sub")), uuid(fields.get("jti")), end,
-                    fields.containsKey("org") ? uuid(fields.get("org")) : null, proof, scope);
+                    fields.containsKey("org") ? uuid(fields.get("org")) : null, proof, scope, kid);
         } catch (DateTimeException failure) {
             throw invalid();
         }

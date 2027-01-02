@@ -3,7 +3,9 @@
 ## Passage de la session à l'autorisation
 
 Après `AccessTokens.verify`, le serveur recharge les groupes selon la [matrice RBAC](rbac.md).
-`AccessTokens.isCurrent` exécute V22 pour une identité déjà authentifiée. Seule la vérification
+`AccessTokens.isCurrent` exécute V22 et vérifie dans la même instruction que le `kid` authentifié
+désigne toujours une clé plateforme utilisable. Une identité sans identifiant de clé est refusée.
+Ce contrôle s'applique à une identité déjà authentifiée. Seule la vérification
 du bearer établit cette identité. `IamResource` répète le contrôle dans la transaction
 d'administration ou de rotation des codes de récupération et journalise le refus.
 Pour les données et distributions, la [décision transactionnelle](multi-tenancy.md)

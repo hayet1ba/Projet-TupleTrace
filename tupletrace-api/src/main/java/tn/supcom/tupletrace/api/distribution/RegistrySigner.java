@@ -1,20 +1,17 @@
 package tn.supcom.tupletrace.api.distribution;
 
+import tn.supcom.tupletrace.api.dataset.Ed25519Keys;
 import tn.supcom.tupletrace.domain.distribution.RegistryEntry;
 import tn.supcom.tupletrace.domain.distribution.jdbc.ValidationRepository.SigningKey;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
-import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
-import java.security.interfaces.EdECPrivateKey;
-import java.util.Arrays;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -46,30 +43,8 @@ public final class RegistrySigner {
     /** Ouvre la clé REGISTRY {@code key} dans {@code directory}. */
     static RegistrySigner open(Path directory, Supplier<char[]> password, SigningKey key)
             throws IOException, GeneralSecurityException {
-        String alias = key.storeAlias();
-        if (!alias.matches("[A-Za-z0-9._-]{1,128}") || alias.startsWith(".")) {
-            throw new GeneralSecurityException("alias de clé invalide");
-        }
-        Path file = directory.resolve(alias + ".p12");
-        if (!file.getParent().equals(directory)) {
-            throw new GeneralSecurityException("alias de clé invalide");
-        }
-        char[] secret = password.get();
-        try {
-            var store = KeyStore.getInstance("PKCS12");
-            try (var in = Files.newInputStream(file)) {
-                store.load(in, secret);
-            }
-            var privateKey = store.getKey(alias, secret);
-            var certificate = store.getCertificate(alias);
-            if (!(privateKey instanceof EdECPrivateKey ed) || !"Ed25519".equals(ed.getParams().getName())
-                    || certificate == null) {
-                throw new GeneralSecurityException("clé REGISTRY Ed25519 attendue");
-            }
-            return new RegistrySigner(key.keyId(), ed, certificate.getPublicKey());
-        } finally {
-            Arrays.fill(secret, '\0');
-        }
+        var pair = Ed25519Keys.open(directory, password, key.storeAlias());
+        return new RegistrySigner(key.keyId(), pair.privateKey(), pair.publicKey());
     }
 
     UUID keyId() {

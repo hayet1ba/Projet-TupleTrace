@@ -18,7 +18,13 @@ import java.util.function.Supplier;
 
 /** Services internes pour le périmètre des jetons d'accès de la plateforme. */
 public final class AccessTokens {
-    public record Identity(UUID subject, UUID tokenId, Instant expiresAt, UUID organization, TotpFactor.Proof proof, String oauthScope) {
+    public record Identity(UUID subject, UUID tokenId, Instant expiresAt, UUID organization, TotpFactor.Proof proof,
+                           String oauthScope, UUID signingKeyId) {
+        public Identity(UUID subject, UUID tokenId, Instant expiresAt, UUID organization,
+                        TotpFactor.Proof proof, String oauthScope) {
+            this(subject, tokenId, expiresAt, organization, proof, oauthScope, null);
+        }
+
         public Identity(UUID subject, UUID tokenId, Instant expiresAt, UUID organization, TotpFactor.Proof proof) {
             this(subject, tokenId, expiresAt, organization, proof, null);
         }
@@ -60,7 +66,14 @@ public final class AccessTokens {
 
     public String issue(UUID subject, UUID organization, TotpFactor.Proof proof) throws SQLException, IOException, GeneralSecurityException {
         try (var connection = database.getConnection()) {
-            return sign(connection, subject, organization, proof, null);
+            String value = sign(connection, subject, organization, proof, null);
+            // As for OAuth, never deliver a token that the published certificate cannot verify.
+            try {
+                verifySignature(connection, value, TokenProfile.keyId(value));
+            } catch (IllegalArgumentException invalid) {
+                throw new GeneralSecurityException("Access signing key verification failed", invalid);
+            }
+            return value;
         }
     }
 
@@ -132,8 +145,11 @@ public final class AccessTokens {
 
     /** Recheck persistence for a previously verified identity. Does not authenticate a bearer. */
     public static boolean isCurrent(Connection connection, Identity identity) throws SQLException {
+        if (identity.signingKeyId() == null) return false;
         var proof = identity.proof();
-        try (var query = connection.prepareStatement("SELECT tt.iam_token_current(?,?,?,?::timestamptz,?,?,?::timestamptz,?)")) {
+        String sql = "SELECT tt.iam_token_current(?,?,?,?::timestamptz,?,?,?::timestamptz,?)"
+                + " AND EXISTS (" + SELECT + USABLE + " AND key_id=?)";
+        try (var query = connection.prepareStatement(sql)) {
             query.setObject(1, identity.tokenId());
             query.setObject(2, identity.subject());
             query.setObject(3, identity.organization());
@@ -142,6 +158,7 @@ public final class AccessTokens {
             query.setObject(6, proof == null ? null : proof.factor());
             query.setTimestamp(7, proof == null ? null : Timestamp.from(proof.time()));
             query.setBoolean(8, proof != null && proof.recovered());
+            query.setObject(9, identity.signingKeyId());
             try (var rows = query.executeQuery()) {
                 return rows.next() && rows.getBoolean(1);
             }
