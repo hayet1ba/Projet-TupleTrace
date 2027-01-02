@@ -58,6 +58,8 @@ class InvestigationKeysTest {
     void invalidAliasesWrongPasswordAndNonEd25519KeysAreRefused() throws Exception {
         String alias = keytool("report-refusals-" + UUID.randomUUID());
         assertThrows(java.io.IOException.class, () -> Ed25519Keys.open(keyDir, "faux"::toCharArray, alias));
+        assertThrows(GeneralSecurityException.class, () -> Ed25519Keys.open(keyDir, () -> null, alias));
+        assertThrows(GeneralSecurityException.class, () -> Ed25519Keys.publicKey(keyDir, () -> new char[0], alias));
         for (var invalid : new String[] {"../" + alias, ".cache", "a/b", ""}) {
             assertThrows(GeneralSecurityException.class, () -> Ed25519Keys.open(keyDir, PASSWORD::toCharArray, invalid),
                     invalid);

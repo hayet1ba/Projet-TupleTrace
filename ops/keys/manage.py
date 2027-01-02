@@ -1,16 +1,52 @@
 """Gestion locale des clés PASETO avec keytool et psql. Le répertoire est un volume privé persistant."""
 import argparse
+from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import uuid
 
 
-def database_call(sql, **arguments):
+def child_environment(*, database):
+    # Preserve runtime paths and locale, but separate the operator and keystore credentials.
+    common = {"PATH", "SYSTEMROOT", "WINDIR", "USERPROFILE", "HOME", "TEMP", "TMP", "TMPDIR",
+              "LANG", "LC_ALL", "LC_CTYPE", "JAVA_HOME", "LD_LIBRARY_PATH", "APPDATA", "LOCALAPPDATA"}
+    if database:
+        common.update({"PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGSERVICE", "PGSERVICEFILE",
+                       "PGCONNECT_TIMEOUT", "PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY",
+                       "PGSSLCRL", "PGSSLCRLDIR", "PGSSLMINPROTOCOLVERSION", "PGSSLMAXPROTOCOLVERSION",
+                       "PGCHANNELBINDING", "PGTARGETSESSIONATTRS", "PGREQUIREAUTH", "PGGSSENCMODE",
+                       "PGREQUIRESSL", "PGSSLSNI", "PGSSLNEGOTIATION", "PGSSLCOMPRESSION", "PGSSLCERTMODE",
+                       "PGGSSLIB", "PGKRBSRVNAME", "PGCLIENTENCODING", "PGSYSCONFDIR"})
+    env = {name: value for name, value in os.environ.items() if name.upper() in common}
+    credential = os.environ["TT_MIGRATION_PASSWORD" if database else "TT_KEYSTORE_PASSWORD"]
+    if not credential.strip():
+        raise ValueError("Missing operator credential")
+    env["PGPASSWORD" if database else "TT_KEYSTORE_PASSWORD"] = credential
+    return env
+
+
+def database_call(operation, sql, **arguments):
     options = [f"--set={name}={value}" for name, value in arguments.items()]
-    subprocess.run(["psql", "-X", "-w", "-U", "tt_migrator", "-v", "ON_ERROR_STOP=1", *options],
-                   input=sql, text=True, check=True, stdout=subprocess.DEVNULL,
-                   env={**os.environ, "PGPASSWORD": os.environ["TT_MIGRATION_PASSWORD"]})
+    env = child_environment(database=True)
+    correlation = str(uuid.uuid4())
+    env["PGAPPNAME"] = "tupletrace-keys-" + correlation
+
+    def record(outcome):
+        print(json.dumps({"time": datetime.now(timezone.utc).isoformat(), "operation": operation,
+                          "kid": str(arguments["kid"]), "correlation": correlation, "outcome": outcome}),
+              file=sys.stderr, flush=True)
+
+    record("requested")
+    try:
+        subprocess.run(["psql", "-X", "-w", "-U", "tt_migrator", "-v", "ON_ERROR_STOP=1", *options],
+                       input=sql, text=True, check=True, stdout=subprocess.DEVNULL, env=env)
+    except (OSError, subprocess.CalledProcessError):
+        record("unconfirmed")
+        raise
+    record("confirmed")
 
 
 def rotate(expected):
@@ -23,13 +59,14 @@ def rotate(expected):
     kid = uuid.uuid4()
     alias = f"paseto-{kid}"
     path = directory / f"{alias}.p12"
-    if path.exists():
+    if path.exists() or path.is_symlink():
         raise FileExistsError(path)
     common = ["-storetype", "PKCS12", "-keystore", str(path), "-alias", alias,
               "-storepass:env", "TT_KEYSTORE_PASSWORD"]
+    env = child_environment(database=False)
     subprocess.run(["keytool", "-genkeypair", "-keyalg", "Ed25519", "-sigalg", "Ed25519",
-                    "-dname", f"CN={alias}", "-validity", "3650", *common], check=True)
-    subprocess.run(["keytool", "-list", *common], check=True, stdout=subprocess.DEVNULL)
+                    "-dname", f"CN={alias}", "-validity", "3650", *common], check=True, env=env)
+    subprocess.run(["keytool", "-list", *common], check=True, env=env, stdout=subprocess.DEVNULL)
     with path.open("rb+") as store:
         os.fsync(store.fileno())
     if os.name == "posix":
@@ -39,7 +76,7 @@ def rotate(expected):
         finally:
             os.close(fd)
     # Un commit incertain peut avoir réussi. Garder le magasin pour permettre la reprise.
-    database_call("SELECT tt.rotate_access_key(NULLIF(:'expected','')::uuid, :'kid'::uuid);",
+    database_call("rotate", "SELECT tt.rotate_access_key(NULLIF(:'expected','')::uuid, :'kid'::uuid);",
                   expected=expected or "", kid=kid)
     print(kid)
 
@@ -54,4 +91,4 @@ if __name__ == "__main__":
     if args.operation == "rotate":
         rotate(args.expected)
     else:
-        database_call("SELECT tt.revoke_access_key(:'kid'::uuid);", kid=args.kid)
+        database_call("revoke", "SELECT tt.revoke_access_key(:'kid'::uuid);", kid=args.kid)

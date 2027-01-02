@@ -3,6 +3,7 @@ package tn.supcom.tupletrace.api.dataset;
 import javax.crypto.SecretKey;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
@@ -114,7 +115,7 @@ public final class DatasetKeys {
         }
         try {
             var store = KeyStore.getInstance("PKCS12");
-            try (var stream = Files.newInputStream(directory.resolve(fileName))) {
+            try (var stream = Files.newInputStream(directory.resolve(fileName), LinkOption.NOFOLLOW_LINKS)) {
                 store.load(stream, secret);
             }
             return work.run(store, secret);

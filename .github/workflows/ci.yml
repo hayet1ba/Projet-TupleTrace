@@ -47,6 +47,7 @@ jobs:
           unset POSTGRES_PASSWORD
           sh ./mvnw -B -ntp -Ppostgres-it clean verify
           python3 -B -m unittest discover -s ci -p 'test_check_war.py'
+          python3 -B -m unittest discover -s ops/keys
           python3 -B -m unittest discover -s ops/sre
           python3 ci/check_war.py tupletrace-api/target/tupletrace.war
           export TT_KEY_DIR="$RUNNER_TEMP/paseto-keys"

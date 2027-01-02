@@ -9,6 +9,7 @@ import javax.sql.DataSource;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.*;
 import java.sql.*;
@@ -36,7 +37,7 @@ public final class TotpFactor {
         char[] password = credential.toCharArray();
         try {
             var store = KeyStore.getInstance("PKCS12");
-            try (var input = Files.newInputStream(Path.of(directory, "totp.p12"))) {
+            try (var input = Files.newInputStream(Path.of(directory, "totp.p12"), LinkOption.NOFOLLOW_LINKS)) {
                 store.load(input, password);
             }
             if (!(store.getKey("tt-totp", password) instanceof SecretKey key) || !"AES".equals(key.getAlgorithm())) {

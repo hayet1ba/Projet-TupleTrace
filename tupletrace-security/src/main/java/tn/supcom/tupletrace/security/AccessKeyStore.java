@@ -2,6 +2,7 @@ package tn.supcom.tupletrace.security;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
@@ -25,7 +26,7 @@ final class AccessKeyStore {
     private KeyStore load(UUID kid, char[] secret) throws IOException, GeneralSecurityException {
         if (secret.length == 0) throw new IllegalStateException("Keystore password required");
         var store = KeyStore.getInstance("PKCS12");
-        try (var stream = Files.newInputStream(directory.resolve("paseto-" + kid + ".p12"))) {
+        try (var stream = Files.newInputStream(directory.resolve("paseto-" + kid + ".p12"), LinkOption.NOFOLLOW_LINKS)) {
             store.load(stream, secret);
         }
         return store;

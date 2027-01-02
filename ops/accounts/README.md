@@ -64,7 +64,7 @@ L'authentificateur utilise HMAC-SHA-1, six chiffres et des périodes UTC de 30 s
 
 Sur la station de provisionnement de confiance, vérifier l'identité du titulaire et le rattachement de son authentificateur au compte. Personnaliser le dispositif hors bande avec une graine aléatoire unique de 160 bits issue d'un générateur cryptographique. Utiliser un canal de provisionnement sécurisé. Le navigateur, la messagerie et les réponses REST ne transportent jamais cette graine.
 
-Créer **une fois** la clé de chiffrement dédiée, dans le répertoire protégé et persistant `TT_KEY_DIR`, en utilisant le mot de passe injecté par le gestionnaire de secrets. Réserver l'accès en lecture aux identités WildFly et de provisionnement. En environnement multi-instance, distribuer la même clé par le canal d'exploitation sécurisé. Sauvegarder le magasin chiffré séparément de PostgreSQL. Conserver cette clé entre les redémarrages. Son remplacement exigera de rechiffrer les graines existantes ou de réenrôler les titulaires.
+Créer **une fois** la clé de chiffrement dédiée, dans le répertoire protégé et persistant `TT_KEY_DIR`, en utilisant le mot de passe injecté par le gestionnaire de secrets. Réserver l'accès en lecture aux identités WildFly et de provisionnement. En environnement multi-instance, distribuer la même clé par le canal d'exploitation sécurisé. Sauvegarder le magasin chiffré séparément de PostgreSQL. Conserver cette clé entre les redémarrages. Pour la remplacer en conservant les facteurs, suivre la [procédure de rechiffrement hors ligne](../keys/README.md#renouveler-la-clé-aes-totp-hors-ligne).
 
 ```sh
 (umask 077; keytool -genseckey -alias tt-totp -keyalg AES -keysize 256 -storetype PKCS12 \
