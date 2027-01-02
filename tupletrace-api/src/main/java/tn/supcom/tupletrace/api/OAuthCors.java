@@ -42,10 +42,18 @@ public class OAuthCors implements Filter {
         };
     }
 
+    // An ambiguous singleton must never select the first value supplied by the client.
+    static String singleHeader(HttpServletRequest req, String name) {
+        var values = req.getHeaders(name);
+        if (values == null || !values.hasMoreElements()) return null;
+        String value = values.nextElement();
+        return values.hasMoreElements() ? null : value;
+    }
+
     static boolean responseHeaders(HttpServletRequest req, HttpServletResponse res) {
-        String origin = req.getHeader("Origin");
+        String origin = singleHeader(req, "Origin");
         if (origin == null) return false;
-        res.setHeader("Vary", "Origin");
+        if (!res.getHeaders("Vary").contains("Origin")) res.addHeader("Vary", "Origin");
         if (!configuredClients().acceptsOrigin(origin)) return false;
         res.setHeader("Access-Control-Allow-Origin", origin);
         res.setHeader("Access-Control-Expose-Headers", RequestCorrelation.HEADER + ", Retry-After");
@@ -62,18 +70,25 @@ public class OAuthCors implements Filter {
         res.setHeader("Cache-Control","no-store");
         res.addHeader("Vary", "Access-Control-Request-Method");
         res.addHeader("Vary", "Access-Control-Request-Headers");
-        String method = req.getHeader("Access-Control-Request-Method");
-        String headers = req.getHeader("Access-Control-Request-Headers");
-        if (!allowed || !allowsMethod(path, method) ||
-                (headers != null && !Arrays.stream(headers.split(",", -1)).map(String::strip)
-                    .allMatch(h -> allowsHeader(path, method, h)))) {
-            res.setStatus(403);
+        String method = singleHeader(req, "Access-Control-Request-Method");
+        var headers = req.getHeaders("Access-Control-Request-Headers");
+        if (!allowed || method == null || !allowsMethod(path, method)
+                || !allowedHeaders(path, method, headers)) {
+            ProblemResponses.writeServlet(res, 403, RequestCorrelation.current(req));
             return;
         }
         res.setHeader("Access-Control-Allow-Methods", method);
         res.setHeader("Access-Control-Allow-Headers", isDownload(path, method)
                 ? "Authorization, Content-Type, X-Download-Token" : "Authorization, Content-Type");
         res.setStatus(204);
+    }
+
+    static boolean allowedHeaders(String path, String method, java.util.Enumeration<String> headers) {
+        while (headers != null && headers.hasMoreElements()) {
+            if (!Arrays.stream(headers.nextElement().split(",", -1)).map(String::strip)
+                    .allMatch(h -> allowsHeader(path, method, h))) return false;
+        }
+        return true;
     }
 
     static boolean allowsHeader(String path, String method, String header) {

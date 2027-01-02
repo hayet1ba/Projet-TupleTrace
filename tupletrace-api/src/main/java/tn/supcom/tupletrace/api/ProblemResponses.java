@@ -12,13 +12,17 @@ import jakarta.ws.rs.ext.*;
 @Provider
 public class ProblemResponses implements ContainerResponseFilter, ExceptionMapper<Exception> {
     private static final String MEDIA_TYPE = "application/problem+json";
+    private static final MediaType PROBLEM_JSON = new MediaType("application", "problem+json");
     private static final String CACHE_CONTROL = "Cache-Control";
     private static final String NO_STORE = "no-store";
 
     @Context HttpServletRequest request;
 
     @Override public Response toResponse(Exception failure) {
-        return failure instanceof WebApplicationException web ? web.getResponse() : Response.serverError().build();
+        if (failure instanceof WebApplicationException web) return web.getResponse();
+        System.getLogger(ProblemResponses.class.getName()).log(System.Logger.Level.ERROR,
+                "REST failure {0}, correlation {1}", failure.getClass().getName(), RequestCorrelation.current(request));
+        return Response.serverError().build();
     }
 
     @Override public void filter(ContainerRequestContext context, ContainerResponseContext response) {
@@ -26,10 +30,14 @@ public class ProblemResponses implements ContainerResponseFilter, ExceptionMappe
         if (status < 400 || status > 599) return;
         String id = RequestCorrelation.current(request).toString();
         String json = body(status, id);
-        response.getHeaders().remove("Content-Length");
+        // The original representation and its validators no longer describe this body.
+        for (String name : java.util.List.of("Content-Length", "Content-Encoding", "Content-Disposition",
+                "Content-Language", "ETag", "Last-Modified", "Content-Digest")) {
+            response.getHeaders().remove(name);
+        }
         response.getHeaders().putSingle(CACHE_CONTROL, NO_STORE);
         response.getHeaders().putSingle(RequestCorrelation.HEADER, id);
-        response.setEntity(json, new java.lang.annotation.Annotation[0], MediaType.valueOf(MEDIA_TYPE));
+        response.setEntity(json, new java.lang.annotation.Annotation[0], PROBLEM_JSON);
     }
 
     static void writeServlet(HttpServletResponse response, int status, UUID correlation) throws IOException {

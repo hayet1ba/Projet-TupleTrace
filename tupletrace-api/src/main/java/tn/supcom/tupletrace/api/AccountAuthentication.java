@@ -74,7 +74,7 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
             }
             return unauthorized(response);
         } catch (IOException | GeneralSecurityException | SQLException unavailable) {
-            response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+            securityProblem(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE);
             return AuthenticationStatus.SEND_FAILURE;
         }
     }
@@ -173,7 +173,7 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
         try {
             auditAnonymousDenial(java.util.UUID.fromString(response.getHeader(RequestCorrelation.HEADER)));
         } catch (SQLException unavailable) {
-            response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+            securityProblem(response, HttpServletResponse.SC_SERVICE_UNAVAILABLE);
             return AuthenticationStatus.SEND_FAILURE;
         }
         response.setHeader("WWW-Authenticate", "Bearer realm=\"TupleTrace\"");

@@ -13,6 +13,9 @@ import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.*;
 import javax.sql.DataSource;
 import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
 import java.sql.*;
 import java.util.*;
 import tn.supcom.tupletrace.security.*;
@@ -31,8 +34,13 @@ public class IamResource {
 
     static Response status(int code) { return Response.status(code).header("Cache-Control","no-store").build(); }
 
+    // Preserve 415 across the EJB boundary instead of a system exception wrapped as 500.
+    @ApplicationException
+    static final class UnsupportedJson extends NotSupportedException {}
+
     static Map<String,String> fields(HttpServletRequest req,InputStream input,Set<String> keys) throws IOException {
         if(req.getQueryString()!=null || !req.isSecure()) return null;
+        if (!JsonMediaType.accepts(req.getContentType())) throw new UnsupportedJson();
         byte[] bytes=input.readNBytes(8193);
         try {
             if(bytes.length>8192) return null;
@@ -43,8 +51,25 @@ public class IamResource {
 
     // Reject duplicate names before JSON-P can collapse them into a single value.
     static Map<String,String> stringFields(byte[] bytes, Set<String> allowed) {
+        if (bytes.length == 0 || bytes.length > 8192) return null;
+        // JSON-P auto-detects other encodings on byte streams. Reject malformed UTF-8 before parsing.
+        char[] text = new char[bytes.length];
+        try {
+            var target = java.nio.CharBuffer.wrap(text);
+            var decoder = StandardCharsets.UTF_8.newDecoder();
+            var decoded = decoder.decode(ByteBuffer.wrap(bytes), target, true);
+            if (!decoded.isUnderflow()) decoded.throwException();
+            return parseFields(new CharArrayReader(text, 0, target.position()), allowed);
+        } catch (CharacterCodingException malformed) {
+            return null;
+        } finally {
+            Arrays.fill(text, (char) 0);
+        }
+    }
+
+    private static Map<String,String> parseFields(Reader input, Set<String> allowed) {
         var fields = new HashMap<String,String>();
-        try (var parser = Json.createParser(new ByteArrayInputStream(bytes))) {
+        try (var parser = Json.createParser(input)) {
             if (parser.next() != Event.START_OBJECT) return null;
             while (parser.hasNext()) {
                 var event = parser.next();
@@ -52,8 +77,10 @@ public class IamResource {
                     return parser.hasNext() ? null : fields;
                 if (event != Event.KEY_NAME) return null;
                 String name = parser.getString();
-                if (!allowed.contains(name) || parser.next() != Event.VALUE_STRING
-                        || fields.putIfAbsent(name, parser.getString()) != null) return null;
+                if (!allowed.contains(name) || parser.next() != Event.VALUE_STRING) return null;
+                String value = parser.getString();
+                if (value.indexOf(0) >= 0 || value.codePoints().anyMatch(c -> c >= 0xD800 && c <= 0xDFFF)
+                        || fields.putIfAbsent(name, value) != null) return null;
             }
             return null;
         } catch (JsonException | NoSuchElementException malformed) {

@@ -27,7 +27,6 @@ import tn.supcom.tupletrace.api.dataset.JtaBusinessTransactions;
 import javax.sql.DataSource;
 import java.io.InputStream;
 import java.time.Instant;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -184,7 +183,7 @@ public class DistributionResource {
             try {
                 worker.validate(accepted);
             } catch (RuntimeException unavailable) {
-                tracker.finish(distributionId.get(), Optional.of(ValidationFailure.Code.UNAVAILABLE));
+                tracker.dispatchFailed(distributionId.get(), accepted.attempt());
                 throw new DistributionException(DistributionException.Reason.UNAVAILABLE, "validation non lancée",
                         unavailable);
             }

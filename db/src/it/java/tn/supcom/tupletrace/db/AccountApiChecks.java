@@ -159,7 +159,7 @@ public final class AccountApiChecks {
             assertEquals("about:blank", p.getString("type"));
             assertEquals(status, p.getInt("status"));
             assertEquals(Map.of(400,"Bad Request",401,"Unauthorized",403,"Forbidden",404,"Not Found",409,"Conflict",
-                    429,"Too Many Requests",500,"Internal Server Error",503,"Service Unavailable").get(status), p.getString("title"));
+                    415,"Unsupported Media Type",429,"Too Many Requests",500,"Internal Server Error",503,"Service Unavailable").get(status), p.getString("title"));
             assertEquals("urn:uuid:" + id, p.getString("instance"));
             assertEquals(id, p.getString("traceId"));
         }
@@ -321,6 +321,8 @@ public final class AccountApiChecks {
         PasswordAccounts.enroll(operator, colleague, colleaguePassword.toCharArray());
         update(grant, other, colleague);
         login(email, UUID.randomUUID().toString(), 401);
+        var queryLogin = request("/auth/login?extra=ignored", "{\"email\":\"user@example.invalid\",\"password\":\"x\"}", null, 400);
+        problem(queryLogin.body(), 400, queryLogin.headers());
         login("unknown-" + email, password, 401);
         request("/auth/login", "{\"email\":\"x\",\"password\":\"x\",\"roles\":[\"AUDITEUR\"]}", null, 400);
         String token = login(email, password, 200);
@@ -415,7 +417,7 @@ public final class AccountApiChecks {
         request("/audit?limit=101",null,auditToken,400);
         request("/audit?organization="+other,null,auditToken,400);
         for (String query : List.of("limit=1&limit=2","after=0&after=0","after=-1","limit=0",
-                "limit=abc","after=9223372036854775808","limit=2147483648")) {
+                "limit=abc","limit=%2B1","after=-0","limit=%D9%A1","after=9223372036854775808","limit=2147483648")) {
             var invalid = request("/audit?"+query,null,auditToken,400);
             problem(invalid.body(),400,invalid.headers());
         }

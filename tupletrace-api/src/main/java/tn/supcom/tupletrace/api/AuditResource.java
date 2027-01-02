@@ -24,6 +24,8 @@ public class AuditResource {
         if (who == null || !"audit:read".equals(who.oauthScope())) return Response.status(403).build();
         if (!Set.of("after","limit").containsAll(request.getParameterMap().keySet())
                 || request.getParameterMap().values().stream().anyMatch(v -> v.length != 1)) return Response.status(400).build();
+        if (!afterValue.matches("[0-9]{1,19}") || !limitValue.matches("[0-9]{1,3}"))
+            return Response.status(400).build();
         long after;
         int limit;
         try {

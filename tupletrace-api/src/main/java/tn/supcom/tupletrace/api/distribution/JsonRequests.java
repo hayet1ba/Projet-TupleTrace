@@ -1,5 +1,6 @@
 package tn.supcom.tupletrace.api.distribution;
 
+import tn.supcom.tupletrace.api.JsonMediaType;
 import tn.supcom.tupletrace.api.dataset.DatasetImportException;
 import tn.supcom.tupletrace.api.dataset.ImportConfigParser.JsonNumber;
 import tn.supcom.tupletrace.api.dataset.ImportConfigParser.StrictJson;
@@ -14,7 +15,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -46,7 +46,7 @@ final class JsonRequests {
         if (bytes.length == 0) {
             throw new DistributionException(Reason.INVALID_REQUEST, "corps JSON requis");
         }
-        if (!isJson(contentType)) {
+        if (!JsonMediaType.accepts(contentType)) {
             throw new DistributionException(Reason.NOT_JSON, "corps non JSON");
         }
         String text;
@@ -65,13 +65,6 @@ final class JsonRequests {
             throw new DistributionException(Reason.INVALID_REQUEST, "JSON : " + invalid.detail());
         }
         return asObject(document, "racine");
-    }
-
-    static boolean isJson(String contentType) {
-        if (contentType == null) {
-            return false;
-        }
-        return contentType.split(";", 2)[0].strip().toLowerCase(Locale.ROOT).equals("application/json");
     }
 
     @SuppressWarnings("unchecked")
