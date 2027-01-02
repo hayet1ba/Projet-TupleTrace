@@ -153,7 +153,11 @@ public class AccountAuthentication implements HttpAuthenticationMechanism {
             var operation = DistributionAccess.forScope(scope);
             return operation != null && DistributionAccess.options(method, path).contains(operation);
         }
-        if (scope == null) return true; // Existing IAM tokens.
+        if (scope == null) {
+            return ("GET".equals(method) && ("/api/private".equals(path) || "/api/auth/me".equals(path)))
+                    || ("POST".equals(method) && ("/api/auth/logout".equals(path) || "/api/auth/factor/revoke".equals(path)));
+        }
+        if (!OAuthScopes.canonical(scope)) return false;
         if ("POST".equals(method)) return "/api/auth/logout".equals(path) ||
                 (OAuthScopes.revokeFactor(scope) && "/api/auth/factor/revoke".equals(path));
         return OAuthScopes.profile(scope) && "GET".equals(method) && "/api/auth/me".equals(path);

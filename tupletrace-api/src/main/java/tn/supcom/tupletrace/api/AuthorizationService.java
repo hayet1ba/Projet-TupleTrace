@@ -10,7 +10,7 @@ import tn.supcom.tupletrace.security.TotpFactor;
 import tn.supcom.tupletrace.security.oauth.OAuthScopes;
 
 /** Request-local policy decisions. Callers establish the signed identity before admission. */
-final class AuthorizationService {
+public final class AuthorizationService {
     static final String PREFIX = "perm:";
     private AuthorizationService() {}
 
@@ -26,6 +26,23 @@ final class AuthorizationService {
         String role = OAuthScopes.INVESTIGATIONS_RUN.equals(scope) ? "ENQUETEUR"
                 : distribution == null ? null : distribution.statutoryRole;
         if (!organizationRead && role == null) return true;
+        return lockPermission(db, subject, organization, scope, role);
+    }
+
+    /** Only for identities verified by AccountAuthentication. Check V22 after any lock wait. */
+    public static boolean currentBusinessAccess(Connection db, AccessTokens.Identity who) throws SQLException {
+        String scope = who.oauthScope();
+        if (scope == null || who.organization() == null || who.subject() == null) return false;
+        var operation = DistributionAccess.forScope(scope);
+        if (operation == null && (!Set.of("datasets:read", "datasets:import", "datasets:protect").contains(scope)
+                || who.proof() == null)) return false;
+        if (who.proof() != null && who.proof().recovered()) return false;
+        return lockPermission(db, who.subject(), who.organization(), scope,
+                operation == null ? null : operation.statutoryRole) && AccessTokens.isCurrent(db, who);
+    }
+
+    private static boolean lockPermission(Connection db, UUID subject, UUID organization, String scope,
+                                          String role) throws SQLException {
         String sql = role == null ? "SELECT tt.rbac_allowed(?,?,?)" : """
                 SELECT tt.rbac_allowed(?,?,?) AND EXISTS (
                     SELECT FROM tt.role_assignment WHERE user_id=? AND organization_id=? AND role_name=?)
@@ -65,11 +82,14 @@ final class AuthorizationService {
                 && hasPermission(groups, OAuthScopes.ORGANIZATIONS_READ);
         if (path.equals("/api/audit")) return hasPermission(groups, "audit:read");
         if (path.startsWith("/api/iam/admin/"))
-            return hasPermission(groups, "iam:admin") && token.hasRecentTotp(now);
+            return groups.contains("ADMINISTRATEUR") && hasPermission(groups, "iam:admin") && token.hasRecentTotp(now);
         if (DistributionAccess.namespace(path)) {
             var operation = DistributionAccess.forScope(token.oauthScope());
             return operation != null && operation.permits(groups, token, path, now);
         }
-        return true; // Self-service routes have their own ownership and MFA invariants.
+        return switch (path) {
+            case "/api/auth/me", "/api/auth/logout", "/api/auth/factor/revoke", "/api/iam/recovery" -> true;
+            default -> false;
+        };
     }
 }

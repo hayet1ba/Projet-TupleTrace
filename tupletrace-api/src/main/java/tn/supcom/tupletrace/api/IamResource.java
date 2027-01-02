@@ -125,6 +125,10 @@ public class IamResource {
         } catch(IllegalArgumentException invalid) { return status(400); }
         UUID id=RequestCorrelation.current(req);
         boolean ok=transactions.run(db->{
+            if (!AccessTokens.isCurrent(db, who)) {
+                AuditTrail.write(db, who.organization(), who.subject(), AuditTrail.ProtocolEvent.IAM_ADMIN_REFUSED, null, id);
+                return false;
+            }
             try(var q=db.prepareStatement("SELECT tt.iam_admin(?,?,?,?,?,?,?,?,?,?)")) {
                 q.setObject(1,who.subject()); q.setObject(2,who.organization()); q.setObject(3,who.proof().factor());
                 q.setTimestamp(4,Timestamp.from(who.proof().time())); q.setString(5,action); q.setObject(6,target);
@@ -161,6 +165,10 @@ public class IamResource {
             codes.add(code);
         }
         boolean ok=transactions.run(db->{
+            if (!AccessTokens.isCurrent(db, who)) {
+                AuditTrail.write(db, who.organization(), who.subject(), AuditTrail.ProtocolEvent.IAM_RECOVERY_REFUSED, null, id);
+                return false;
+            }
             try(var q=db.prepareStatement("SELECT tt.iam_recovery_rotate(?,?,?,?,?,?)")) {
                 q.setObject(1,who.subject()); q.setObject(2,who.organization()); q.setObject(3,proof.factor());
                 q.setTimestamp(4,Timestamp.from(proof.time()));

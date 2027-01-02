@@ -1,5 +1,6 @@
 package tn.supcom.tupletrace.api.distribution;
 
+import tn.supcom.tupletrace.security.AccessTokens;
 import jakarta.annotation.Resource;
 import jakarta.annotation.security.DenyAll;
 import jakarta.annotation.security.RolesAllowed;
@@ -47,8 +48,8 @@ public class RecipientResource {
     @Resource(lookup = "java:/jdbc/TupleTraceDS") DataSource database;
     private final RecipientService recipients = RecipientService.create();
 
-    private BusinessTransactions transactions() {
-        return new JtaBusinessTransactions(transaction, database);
+    private BusinessTransactions transactions(AccessTokens.Identity who) {
+        return new JtaBusinessTransactions(transaction, database, who);
     }
 
     @POST
@@ -64,7 +65,7 @@ public class RecipientResource {
             return Responses.refusal(400);
         }
         try {
-            var created = recipients.register(transactions(), who, RequestCorrelation.current(request), contentType, body);
+            var created = recipients.register(transactions(who), who, RequestCorrelation.current(request), contentType, body);
             return Responses.ok(201, DistributionJson.recipient(created));
         } catch (DistributionException refused) {
             return Responses.refusal(refused, request);
@@ -83,7 +84,7 @@ public class RecipientResource {
             return Responses.refusal(400);
         }
         try {
-            return Responses.ok(200, DistributionJson.recipients(recipients.list(transactions(), who)));
+            return Responses.ok(200, DistributionJson.recipients(recipients.list(transactions(who), who)));
         } catch (DistributionException refused) {
             return Responses.refusal(refused, request);
         }
@@ -106,7 +107,7 @@ public class RecipientResource {
             return Responses.refusal(404);
         }
         try {
-            return Responses.ok(200, DistributionJson.recipient(recipients.get(transactions(), who, recipientId.get())));
+            return Responses.ok(200, DistributionJson.recipient(recipients.get(transactions(who), who, recipientId.get())));
         } catch (DistributionException refused) {
             return Responses.refusal(refused, request);
         }
@@ -129,7 +130,7 @@ public class RecipientResource {
             return Responses.refusal(404);
         }
         try {
-            var revoked = recipients.revoke(transactions(), who, RequestCorrelation.current(request), recipientId.get());
+            var revoked = recipients.revoke(transactions(who), who, RequestCorrelation.current(request), recipientId.get());
             return Responses.ok(200, DistributionJson.recipient(revoked));
         } catch (DistributionException refused) {
             return Responses.refusal(refused, request);

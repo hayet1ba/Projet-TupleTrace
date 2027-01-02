@@ -169,6 +169,8 @@ public final class DatasetProtectionService {
             });
         } catch (DatasetProtectionException refused) {
             throw refused;
+        } catch (BusinessTransactions.Denied denied) {
+            throw denied;
         } catch (Exception unavailable) {
             throw new DatasetProtectionException(Reason.UNAVAILABLE, "lecture en base", unavailable);
         }
@@ -243,6 +245,8 @@ public final class DatasetProtectionService {
             } catch (OutcomeUnknownException uncertain) {
                 keepPublished = true; // la base peut référencer le fichier : on ne le supprime pas
                 throw new DatasetProtectionException(Reason.UNAVAILABLE, "issue de transaction inconnue", uncertain);
+            } catch (BusinessTransactions.Denied denied) {
+                throw denied;
             } catch (Exception failed) {
                 throw new DatasetProtectionException(Reason.UNAVAILABLE, "enregistrement en base", failed);
             }
@@ -347,6 +351,8 @@ public final class DatasetProtectionService {
                 ledger.audit(db, who, AuditTrail.Event.DATASET_PROTECTION_REFUSED, target, correlation);
                 return null;
             });
+        } catch (BusinessTransactions.Denied denied) {
+            throw denied;
         } catch (Exception unavailable) {
             // Sans trace d'audit, on ne confirme pas le refus : échec fermé, 503.
             throw new DatasetProtectionException(Reason.UNAVAILABLE, "audit du refus", unavailable);

@@ -1,5 +1,16 @@
 # IAM et sessions OAuth de TupleTrace
 
+## Passage de la session à l'autorisation
+
+Après `AccessTokens.verify`, le serveur recharge les groupes selon la [matrice RBAC](rbac.md).
+`AccessTokens.isCurrent` exécute V22 pour une identité déjà authentifiée. Seule la vérification
+du bearer établit cette identité. `IamResource` répète le contrôle dans la transaction
+d'administration ou de rotation des codes de récupération et journalise le refus.
+Pour les données et distributions, la [décision transactionnelle](multi-tenancy.md)
+intervient après l'attente du verrou RBAC. Un refus tardif peut produire 403, puis
+une nouvelle présentation du jeton révoqué produit 401. La déconnexion révoque le jeton
+individuel. Une révocation administrative avance `sessions_revoked_at` pour la cible.
+
 ## Décision de sécurité
 
 Un PASETO OAuth n'ouvre une session utilisable que si son identifiant signé `jti`

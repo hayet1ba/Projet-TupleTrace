@@ -19,6 +19,8 @@ final class Operations {
         Objects.requireNonNull(transactions);
         try {
             return transactions.run(work);
+        } catch (BusinessTransactions.Denied denied) {
+            throw new DistributionException(Reason.FORBIDDEN, what, denied);
         } catch (DistributionException refused) {
             throw refused;
         } catch (BusinessTransactions.OutcomeUnknownException uncertain) {
