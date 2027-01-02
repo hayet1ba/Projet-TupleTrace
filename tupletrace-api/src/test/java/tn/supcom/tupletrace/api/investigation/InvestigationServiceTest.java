@@ -384,6 +384,11 @@ class InvestigationServiceTest {
                 assertArrayEquals(copies.get(0), again.readAllBytes(), "relisible plusieurs fois");
             }
             assertEquals(sha256Hex(copies.get(0)), spool.sha256());
+            onDisk[onDisk.length - 1] ^= 1;
+            Files.write(spool.file(), onDisk);
+            try (var altered = spool.open()) {
+                assertThrows(SegmentedAeadStore.CorruptedContentException.class, altered::readAllBytes);
+            }
         }
         assertNoFileLeft();
     }

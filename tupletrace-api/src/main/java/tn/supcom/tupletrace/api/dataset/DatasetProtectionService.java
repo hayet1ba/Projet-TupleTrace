@@ -55,7 +55,7 @@ import java.util.function.Supplier;
  *   <li><b>Hors transaction</b> (traitement lourd) : la source est déchiffrée en flux à chaque passe
  *       du moteur (aucun clair sur disque) ; la copie est chiffrée (AES-256-GCM, clé HKDF liée à
  *       organisation / jeu / nouvelle version) dans un fichier temporaire de TT_DATASET_DIR, puis
- *       renommée. Le SHA-256 lu par le moteur doit être égal au content_sha256 de la base, et le
+ *       publiée. Le SHA-256 lu par le moteur doit être égal au content_sha256 de la base, et le
  *       nombre de lignes au row_count : sinon échec fermé (503).</li>
  *   <li><b>Une transaction courte</b> : statut IMPORTED → PROTECTED (conditionnel, verrou de ligne :
  *       une protection concurrente obtient 409), version PROTECTED, ligne tt.dataset_protection,
@@ -301,7 +301,7 @@ public final class DatasetProtectionService {
                                    byte[] sealContent) {
         var sourceObject = new SegmentedAeadStore.ObjectId(original.organizationId(), original.datasetId(),
                 original.id());
-        try (var channel = FileChannel.open(temporary, StandardOpenOption.WRITE);
+        try (var channel = FileChannel.open(temporary, StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
              var file = Channels.newOutputStream(channel);
              var key = files.marking().current(original.organizationId(), original.datasetId(), original.id())) {
             var sha256 = MessageDigest.getInstance("SHA-256");

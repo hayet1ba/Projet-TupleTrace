@@ -365,6 +365,71 @@ class PostgresV14DistributionIT {
     }
 
     @Test
+    void documentedInventoryProtectsVersionsAndCopiesEvenAfterRevocation() throws Exception {
+        var dataset = protectedDataset(orgA, ownerA);
+        UUID dist;
+        UUID copy;
+        try (var db = application()) {
+            dist = distribution(db, orgA, dataset, managerA);
+            execute(db, PLAN, orgA, dist, profileA.get(0), 2);
+            copy = copy(db, orgA, dist, profileA.get(0), dataset);
+            execute(db, VALIDATE, ownerA, dist);
+            db.commit();
+        }
+
+        // Run the operator's query verbatim except for the bound fixture list.
+        String guide = java.nio.file.Files.readString(java.nio.file.Path.of("../ops/datasets/README.md"))
+                .replace("\r\n", "\n");
+        String section = guide.split("## Inventaire en lecture seule", 2)[1];
+        String query = section.split("```sql\n", 2)[1].split("```", 2)[0];
+        String example = "VALUES ('00000000-0000-0000-0000-000000000000.ttseg', FALSE)";
+        assertTrue(query.contains(example));
+        String sql = query.replace(example, "VALUES (?,TRUE), (?,TRUE), (?,TRUE), (?,TRUE), (?,FALSE), (?,TRUE), (?,TRUE)");
+        try (var db = migrator()) {
+            db.setReadOnly(true);
+            db.setAutoCommit(false);
+            assertEquals("on", scalar(db, "SHOW transaction_read_only"));
+            String version = "SELECT storage_ref FROM tt.dataset_version WHERE id = ?";
+            String original = scalar(db, version, dataset.original());
+            String marked = scalar(db, version, dataset.protectedVersion());
+            String issued = scalar(db, "SELECT storage_ref FROM tt.distribution_copy WHERE id = ?", copy);
+            String orphan = UUID.randomUUID() + ".ttseg";
+            String uncertain = UUID.randomUUID() + ".ttseg";
+            String temp = ".import-" + UUID.randomUUID() + ".tmp";
+            var expected = java.util.Map.of(original, "ORIGINAL", marked, "PROTECTED", issued, "COPY",
+                    orphan, "ORPHELIN", uncertain, "A_CONSERVER", temp, "TEMPORAIRE", "unexpected.ttseg", "A_CONSERVER");
+            for (String state : List.of("VALIDATED", "REVOKED")) {
+                if (state.equals("REVOKED")) {
+                    try (var writer = application()) {
+                        recordRevocation(writer, dist, ownerA);
+                        execute(writer, REVOKE, ownerA, dist);
+                        writer.commit();
+                    }
+                }
+                assertEquals(state, scalar(db, "SELECT state FROM tt.distribution WHERE id = ?", dist));
+                try (var q = db.prepareStatement(sql)) {
+                    bind(q, original, marked, issued, orphan, uncertain, temp, "unexpected.ttseg");
+                    var results = new java.util.HashMap<String, String>();
+                    try (var rows = q.executeQuery()) {
+                        while (rows.next()) {
+                            if (expected.containsKey(rows.getString(1))) {
+                                assertNull(results.put(rows.getString(1), rows.getString(2)));
+                            } else {
+                                assertEquals("MANQUANT", rows.getString(2));
+                            }
+                        }
+                    }
+                    assertEquals(expected, results);
+                }
+                db.commit();
+            }
+            assertEquals("MANQUANT", scalar(db, "SELECT classement FROM (" +
+                    query.strip().replace(";", "") + ") inventory WHERE nom = ?", issued));
+            db.rollback();
+        }
+    }
+
+    @Test
     void rowsOfAnotherOrganizationAreRefused() throws SQLException {
         var datasetA = protectedDataset(orgA, ownerA);
         var datasetB = protectedDataset(orgB, ownerB);

@@ -438,6 +438,32 @@ class DistributionValidationServiceTest {
     }
 
     @Test
+    void aBrokenDiagnosticAfterCommitCannotDeleteValidatedCopies() throws Exception {
+        var accepted = service.start(transactions, owner(), correlation, distribution);
+        var logger = java.util.logging.Logger.getLogger(DistributionValidationService.class.getName());
+        var broken = new java.util.logging.Handler() {
+            boolean called;
+            @Override public void publish(java.util.logging.LogRecord record) {
+                if (record.getLevel() == java.util.logging.Level.INFO) {
+                    called = true;
+                    throw new IllegalStateException("unavailable logging sink");
+                }
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        logger.addHandler(broken);
+        try {
+            assertEquals(Optional.empty(), service.run(transactions, accepted));
+            assertTrue(broken.called);
+            assertEquals(2, copyFiles());
+            assertFalse(tracker.isRunning(distribution));
+        } finally {
+            logger.removeHandler(broken);
+        }
+    }
+
+    @Test
     void dispatchFailurePreventsLateWorkAndPreservesTheRetry() {
         var old = service.start(transactions, owner(), correlation, distribution);
         tracker.dispatchFailed(distribution, old.attempt());

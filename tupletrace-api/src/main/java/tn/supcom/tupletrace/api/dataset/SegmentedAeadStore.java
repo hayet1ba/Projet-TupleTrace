@@ -15,7 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.nio.file.LinkOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
@@ -59,8 +59,9 @@ public final class SegmentedAeadStore {
     static final int SALT_BYTES = 32;
     static final int HEADER_BYTES = MAGIC.length + 1 + 4 + 4 + SALT_BYTES;
     private static final byte[] KDF_LABEL = "TupleTrace dataset content v1".getBytes(StandardCharsets.US_ASCII);
-    private static final Pattern STORAGE_REF =
-            Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.ttseg");
+    private static final String UUID_NAME = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+    private static final Pattern STORAGE_REF = Pattern.compile(UUID_NAME + "\\.ttseg");
+    private static final Pattern TEMPORARY = Pattern.compile("\\.import-" + UUID_NAME + "\\.tmp");
     private static final SecureRandom RANDOM = new SecureRandom();
 
     /** L'objet auquel un fichier est lié : il entre dans la dérivation de sa clé. */
@@ -98,7 +99,7 @@ public final class SegmentedAeadStore {
 
     /**
      * Crée un fichier temporaire vide <em>dans le même répertoire</em> que les fichiers définitifs :
-     * le renommage final reste ainsi sur le même système de fichiers, donc atomique.
+     * la publication par lien physique exige le même système de fichiers.
      */
     public Path newTemporaryFile() throws IOException {
         Path file = directory.resolve(".import-" + UUID.randomUUID() + ".tmp");
@@ -108,23 +109,48 @@ public final class SegmentedAeadStore {
         return Files.createFile(file);
     }
 
-    /** Renomme atomiquement le fichier temporaire en {@code <uuid>.ttseg}. */
+    public static boolean isTemporaryName(Path path) {
+        return TEMPORARY.matcher(path.getFileName().toString()).matches();
+    }
+
+    /** Publish a complete file without replacing an existing directory entry, even in a race. */
     public Path publish(Path temporary, String storageRef) throws IOException {
         Path target = resolve(storageRef);
-        if (Files.exists(target)) {
-            throw new IOException("Fichier de stockage déjà présent");
+        if (!directory.equals(temporary.getParent()) || !isTemporaryName(temporary)
+                || !Files.isRegularFile(temporary, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Invalid storage temporary");
         }
-        return Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
+        if (Thread.currentThread().isInterrupted()) {
+            throw new java.io.InterruptedIOException("Publication interrupted");
+        }
+        try {
+            // ATOMIC_MOVE may replace a target created after an existence check.
+            Files.createLink(target, temporary);
+        } catch (UnsupportedOperationException unsupported) {
+            throw new IOException("Storage requires hard links", unsupported);
+        }
+        // A crash here leaves two names for the same ciphertext. Never undo publication.
+        try {
+            Files.delete(temporary);
+        } catch (IOException | SecurityException cleanup) {
+            System.getLogger(SegmentedAeadStore.class.getName()).log(System.Logger.Level.WARNING,
+                    "Temporary storage entry retained after publication");
+        }
+        return target;
     }
 
     /** Ouvre un contenu stocké et le déchiffre en flux, segment par segment. */
     public InputStream open(String storageRef, ObjectId object, int keyVersion)
             throws IOException, GeneralSecurityException {
-        var file = Files.newInputStream(resolve(storageRef));
+        Path path = resolve(storageRef);
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Expected regular storage file");
+        }
+        var file = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS);
         try {
             return decrypt(file, object, keyVersion);
         } catch (IOException | GeneralSecurityException | RuntimeException failure) {
-            file.close();
+            try { file.close(); } catch (IOException close) { failure.addSuppressed(close); }
             throw failure;
         }
     }

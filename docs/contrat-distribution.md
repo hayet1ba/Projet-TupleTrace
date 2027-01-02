@@ -116,7 +116,7 @@ Puis la réponse est `202`, et le travail continue en arrière-plan.
   - `TupleTraceEngine.individualize` (deux passes, échec fermé, vérification du filigrane de la source) ;
   - chiffrement de la copie, liée à `(organisation, jeu, id_copie)` comme le lit le téléchargement ;
   - contrôle du SHA-256 et du nombre de lignes de la source par rapport à la base ;
-  - renommage atomique du fichier.
+  - publication exclusive du fichier terminé par lien physique, puis retrait du nom temporaire.
 - Délai maximal : `TT_VALIDATION_TIMEOUT_MINUTES` (30 par défaut, de 1 à 1 440). Il ne s'applique **jamais** une fois la transaction finale commencée.
 
 ### Une transaction courte, dans l'ordre des verrous de V16
@@ -139,11 +139,11 @@ La base revérifie le validateur (PROPRIETAIRE actif, autre que le préparateur)
 | `UNAVAILABLE` | Base, stockage, magasin de clés ou clé REGISTRY indisponible. | reste `PENDING` | aucun |
 | `OUTCOME_UNKNOWN` | Issue de la transaction finale inconnue. | à vérifier | aucun |
 
-**Échec fermé** : tous les fichiers de la validation (temporaires et définitifs) sont supprimés, sauf si l'issue de la transaction est inconnue.
+**Échec de validation** — le service tente de retirer les fichiers de la tentative en cas d’échec connu. Une issue de commit incertaine impose de conserver les fichiers pour réconciliation. Après commit réussi, une défaillance de journalisation du message de succès ne déclenche aucun retrait. L’audit transactionnel reste obligatoire. Le créneau de la tentative est libéré même en cas d’erreur de nettoyage.
 
 **À prévoir plus tard** : un événement d'audit dédié aux erreurs d'intégrité de la validation serait souhaitable. Aujourd'hui elles ne laissent qu'un journal d'erreur et `lastFailure = INTEGRITY`, car aucun événement de V15 ne convient sans dire FAILED.
 
-**Fichiers orphelins** : au démarrage, les fichiers `.import-*.tmp` de `TT_DATASET_DIR` qui n'ont pas changé depuis plus de 15 minutes sont supprimés (arrêt brutal pendant un import, une protection ou une validation). Cela suppose **une seule instance WildFly** sur ce répertoire. Un arrêt brutal entre le renommage d'une copie et la transaction finale peut laisser un fichier `.ttseg` non référencé : il n'est pas supprimé automatiquement.
+**Fichiers orphelins** — au démarrage, seuls les fichiers ordinaires `.import-<uuid>.tmp` au nom canonique inchangés depuis plus de 15 minutes sont candidats au nettoyage. Cela suppose **une seule instance WildFly** sur ce répertoire. Après une interruption, consulter [la procédure d’inventaire](../ops/datasets/README.md#inventaire-en-lecture-seule). Aucun fichier `.ttseg` n’est supprimé au démarrage, y compris après révocation.
 
 ## Révocation (`POST /api/distributions/{id}/revoke`)
 

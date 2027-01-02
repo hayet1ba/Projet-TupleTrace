@@ -7,15 +7,14 @@ Ce document décrit l'exploitation de l'import `POST /api/datasets`. Chaque jeu 
 | Variable | Rôle |
 |---|---|
 | `TT_KEY_DIR` | Répertoire privé des magasins de clés (déjà utilisé pour `totp.p12`). Il contient `datasets.p12`. |
-| `TT_DATASET_KEYSTORE_PASSWORD` | Mot de passe de `datasets.p12`. Il est injecté par le gestionnaire de secrets, comme `TT_KEYSTORE_PASSWORD` pour `totp.p12`. Il est relu à chaque import et effacé de la mémoire après usage. |
+| `TT_DATASET_KEYSTORE_PASSWORD` | Mot de passe de `datasets.p12` pour les versions, copies et extraits temporaires. `DatasetKeys` efface le tableau de caractères après chargement. La variable reste dans l’environnement du processus. |
 | `TT_DATASET_DIR` | Répertoire absolu des fichiers chiffrés `.ttseg`. |
-
-| `TT_MARKING_KEYSTORE_PASSWORD` | Mot de passe de `marking.p12` (même répertoire `TT_KEY_DIR`), demandé seulement par la protection `POST /api/datasets/{id}/protect`. Il est injecté et effacé de la même façon. |
+| `TT_MARKING_KEYSTORE_PASSWORD` | Mot de passe de `marking.p12` dans `TT_KEY_DIR`. La protection, la génération de copies et les investigations utilisent ce magasin. |
 
 Ces valeurs ne vont **jamais** dans Git, dans le WAR ou dans une image. Le WAR exclut d'ailleurs déjà les fichiers `*.p12`.
 
 Si une variable ou un magasin manque, l'application démarre quand même. Tout est chargé à la première utilisation, jamais au démarrage :
-- seule la route concernée répond `503` (import ou protection) jusqu'à ce que la configuration soit corrigée ;
+- les opérations synchrones dépendantes peuvent répondre `503`. Une validation asynchrone déjà acceptée peut signaler `UNAVAILABLE` dans le suivi ;
 - les routes de lecture `GET /api/datasets` n'ont besoin que de la base ;
 - un jeu absent donne toujours `404`, même sans configuration de stockage.
 
@@ -38,7 +37,11 @@ Ouvrez une session sur la station d'exploitation de confiance et fournissez le m
 install -d -m 700 -o wildfly -g wildfly "$TT_DATASET_DIR"
 ```
 
-Les fichiers temporaires (`.import-<uuid>.tmp`) sont créés **dans ce même répertoire**. Le renommage final en `<uuid>.ttseg` reste donc sur le même système de fichiers, ce qui le rend atomique. Ne placez pas `TT_DATASET_DIR` sur un montage réseau qui ne garantit pas un `rename` atomique.
+Les fichiers temporaires (`.import-<uuid>.tmp`) sont créés **dans ce même répertoire**. Utiliser un volume qui prend en charge les liens physiques et la création exclusive d’une entrée, par exemple NTFS ou ext4. Avant déploiement, vérifier ce droit avec le compte WildFly sur un répertoire de qualification du même volume. Sans ce support, la publication échoue et le service refuse l’opération.
+
+Après chiffrement, synchronisation et fermeture du fichier, `SegmentedAeadStore.publish` crée le nom définitif `<uuid>.ttseg` par `Files.createLink`. Cette opération échoue si le nom est déjà pris, même entre deux publications concurrentes. Un déplacement `ATOMIC_MOVE` précédé d’un contrôle d’existence pouvait remplacer une cible apparue entre les deux appels. Le service retire ensuite le nom temporaire. Un arrêt entre ces deux opérations peut laisser deux noms pour les mêmes octets. Ne jamais tronquer ou réécrire un temporaire retrouvé. Préserver les deux noms jusqu’à réconciliation.
+
+Les ouvertures de fichiers temporaires et la lecture des fichiers publiés refusent de suivre un lien symbolique final. Ces contrôles supposent un répertoire privé, des ancêtres de confiance et une seule instance active. Ils ne protègent pas contre toutes les substitutions concurrentes par un autre écrivain local. La création exclusive du nom ne rend pas atomiques ensemble PostgreSQL et le stockage.
 
 Un fichier temporaire est créé avec les droits `rw-------` sous Linux. Il ne contient que des données déjà chiffrées.
 
@@ -105,10 +108,13 @@ La protection marque les données avec une clé dérivée d'un secret d'exploita
 
 1. Ajoutez `tt-marking-v2` dans le **même** `marking.p12`, avec la commande ci-dessus et le nouvel alias.
 2. Les nouvelles protections utilisent automatiquement la plus grande version.
-3. Gardez les anciennes versions **tant qu'une protection les référence**, sinon la détection de ces copies devient impossible :
+3. Gardez les anciennes versions tant que des protections, copies ou sauvegardes en dépendent. Vérifiez les deux sources, y compris les copies révoquées.
 
    ```sql
-   SELECT marking_key_version, count(*) FROM tt.dataset_protection GROUP BY 1 ORDER BY 1;
+   SELECT 'protection' AS source, marking_key_version, count(*) FROM tt.dataset_protection GROUP BY 2
+   UNION ALL
+   SELECT 'copy', marking_key_version, count(*) FROM tt.distribution_copy GROUP BY 2
+   ORDER BY 2, 1;
    ```
 
    Une protection n'est jamais refaite : retirer une ancienne version revient à renoncer à détecter les copies concernées.
@@ -190,8 +196,10 @@ FROM refs r WHERE NOT EXISTS (SELECT 1 FROM fichiers f WHERE f.nom = r.storage_r
    constat à consigner, sans autorisation de suppression. Ni l'âge ni un
    échec de téléchargement ne constituent cette preuve.
 
-Le traitement existant `OrphanCleanup` au démarrage vise les temporaires
-de plus de 15 minutes et suppose une instance unique. Il ne traite aucun
+Le traitement `OrphanCleanup` au démarrage vise uniquement les fichiers
+ordinaires `.import-<uuid>.tmp` avec UUID canonique en minuscules, modifiés
+il y a plus de 15 minutes. Il ignore les noms inattendus et les liens
+symboliques, et suppose une instance unique. Il ne traite aucun
 `.ttseg`. Ne pas redémarrer pour réaliser l'inventaire.
 
 ## Journal

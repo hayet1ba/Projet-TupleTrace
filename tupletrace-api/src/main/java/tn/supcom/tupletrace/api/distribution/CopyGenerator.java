@@ -29,7 +29,7 @@ import java.util.UUID;
 /** Écrit les copies individualisées d'une distribution, en séquence, hors transaction. */
 interface CopyGenerator {
 
-    /** Copie écrite, chiffrée et renommée ; {@code file} est son fichier définitif. */
+    /** Copie écrite, chiffrée et publiée ; {@code file} est son fichier définitif. */
     record Generated(NewCopy copy, Path file) {}
 
     /**
@@ -42,7 +42,7 @@ interface CopyGenerator {
     List<Generated> generate(ValidationSource source, DatasetSchema schema, MarkingKey key, Instant deadline,
                              Clock clock, List<Path> files) throws IOException, GeneralSecurityException;
 
-    /** Production : déchiffrement en flux de la PROTECTED, individualize, chiffrement, renommage atomique. */
+    /** Production : déchiffrement en flux de la PROTECTED, individualize, chiffrement, publication atomique. */
     static CopyGenerator encrypted(SegmentedAeadStore store) {
         Objects.requireNonNull(store, "stockage");
         return (source, schema, key, deadline, clock, files) -> {
@@ -68,7 +68,7 @@ interface CopyGenerator {
                 files.add(temporary);
                 TupleTraceEngine.Individualization written;
                 int keyVersion;
-                try (var channel = FileChannel.open(temporary, StandardOpenOption.WRITE);
+                try (var channel = FileChannel.open(temporary, StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
                      var encrypted = store.encrypt(Channels.newOutputStream(channel),
                              new SegmentedAeadStore.ObjectId(source.organizationId(), source.datasetId(), copyId))) {
                     written = engine.individualize(protectedContent, key, copyId, encrypted);

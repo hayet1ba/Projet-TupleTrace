@@ -6,14 +6,17 @@ import jakarta.ejb.Startup;
 import jakarta.ejb.TransactionManagement;
 import jakarta.ejb.TransactionManagementType;
 
+import tn.supcom.tupletrace.api.dataset.SegmentedAeadStore;
+
 import java.io.IOException;
+import java.nio.file.LinkOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 
 /**
- * Au démarrage, supprime les fichiers temporaires orphelins {@code .import-*.tmp} de {@code TT_DATASET_DIR}
+ * Au démarrage, supprime les fichiers temporaires orphelins {@code .import-<uuid>.tmp} de {@code TT_DATASET_DIR}
  * (laissés par un import, une protection ou une validation interrompus par un arrêt brutal), s'ils n'ont
  * pas été modifiés depuis plus de 15 minutes.
  *
@@ -40,14 +43,15 @@ public class OrphanCleanup {
         }
     }
 
-    /** Supprime les {@code .import-*.tmp} plus vieux que 15 minutes ; rend leur nombre. Ne lève jamais. */
+    /** Supprime les {@code .import-<uuid>.tmp} plus vieux que 15 minutes ; rend leur nombre. Ne lève jamais. */
     static int clean(Path directory, Instant now) {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return 0;
         int removed = 0;
         try (var files = Files.newDirectoryStream(directory, ".import-*.tmp")) {
             for (Path file : files) {
                 try {
-                    if (Files.isRegularFile(file)
-                            && Files.getLastModifiedTime(file).toInstant().isBefore(now.minus(MINIMUM_AGE))
+                    if (SegmentedAeadStore.isTemporaryName(file) && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                            && Files.getLastModifiedTime(file, LinkOption.NOFOLLOW_LINKS).toInstant().isBefore(now.minus(MINIMUM_AGE))
                             && Files.deleteIfExists(file)) {
                         removed++;
                     }

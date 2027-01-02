@@ -8,6 +8,7 @@ import tn.supcom.tupletrace.api.dataset.SegmentedAeadStore.ObjectId;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.util.Arrays;
@@ -157,13 +158,102 @@ class SegmentedAeadStoreTest {
     void publishesTheTemporaryFileUnderItsFinalName() throws Exception {
         var store = store();
         var temporary = store.newTemporaryFile();
-        assertEquals(dataDir, temporary.getParent(), "même répertoire : renommage atomique");
+        assertEquals(dataDir, temporary.getParent(), "même répertoire : publication atomique");
         String name = UUID.randomUUID() + ".ttseg";
         var published = store.publish(temporary, name);
         assertEquals(store.resolve(name), published);
         assertFalse(java.nio.file.Files.exists(temporary));
         var again = store.newTemporaryFile();
         assertThrows(java.io.IOException.class, () -> store.publish(again, name), "jamais d'écrasement");
+    }
+
+    @Test
+    void concurrentPublishersCannotReplaceTheWinner() throws Exception {
+        var store = store();
+        String ref = UUID.randomUUID() + ".ttseg";
+        var start = new java.util.concurrent.CyclicBarrier(2);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var futures = new java.util.ArrayList<java.util.concurrent.Future<String>>();
+            for (String content : new String[]{"first", "second"}) {
+                var temp = Files.writeString(store.newTemporaryFile(), content);
+                futures.add(pool.submit(() -> {
+                    start.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                    try {
+                        store.publish(temp, ref);
+                        return content;
+                    } catch (java.io.IOException conflict) {
+                        assertEquals(content, Files.readString(temp));
+                        return null;
+                    }
+                }));
+            }
+            var winners = new java.util.ArrayList<String>();
+            for (var result : futures) {
+                String winner = result.get();
+                if (winner != null) winners.add(winner);
+            }
+            assertEquals(java.util.List.of(Files.readString(store.resolve(ref))), winners);
+        }
+    }
+
+    @Test
+    void publicationRequiresAnOwnedTemporaryAndNoInterruption() throws Exception {
+        var store = store();
+        String ref = UUID.randomUUID() + ".ttseg";
+        Path external = Files.createFile(keyDir.resolve(".import-" + UUID.randomUUID() + ".tmp"));
+        Path unrelated = Files.createFile(dataDir.resolve(".import-other.tmp"));
+        for (var invalid : new Path[]{external, unrelated, store.resolve(ref)}) {
+            assertThrows(java.io.IOException.class, () -> store.publish(invalid, ref));
+        }
+        var temp = store.newTemporaryFile();
+        try {
+            Thread.currentThread().interrupt();
+            assertThrows(java.io.InterruptedIOException.class, () -> store.publish(temp, ref));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        assertTrue(Files.exists(temp));
+        assertFalse(Files.exists(store.resolve(ref)));
+    }
+
+    @Test
+    void restoredFileRequiresTheOriginalKeyAndAuthenticatedContent() throws Exception {
+        var store = store();
+        byte[] content = plain(SEGMENT_BYTES + 7);
+        String ref = UUID.randomUUID() + ".ttseg";
+        var file = store.publish(Files.write(store.newTemporaryFile(), encrypt(store, object, content)), ref);
+        Path restored = Files.createDirectory(dataDir.resolve("restore"));
+        Path restoredKeyDir = Files.createDirectory(keyDir.resolve("restore"));
+        var restoredFile = Files.copy(file, restored.resolve(ref));
+        var recovered = new SegmentedAeadStore(restored, new DatasetKeys(restoredKeyDir, ImportFixtures.PASSWORD::clone));
+        assertThrows(java.nio.file.NoSuchFileException.class, () -> recovered.open(ref, object, 1));
+        Files.copy(keyDir.resolve(DatasetKeys.FILE_NAME), restoredKeyDir.resolve(DatasetKeys.FILE_NAME));
+        try (var in = recovered.open(ref, object, 1)) {
+            assertArrayEquals(content, in.readAllBytes());
+        }
+        byte[] broken = Files.readAllBytes(restoredFile);
+        broken[broken.length - 1] ^= 1;
+        Files.write(restoredFile, broken);
+        try (var in = recovered.open(ref, object, 1)) {
+            assertThrows(CorruptedContentException.class, in::readAllBytes);
+        }
+        String notFile = UUID.randomUUID() + ".ttseg";
+        Files.createDirectory(store.resolve(notFile));
+        assertThrows(java.io.IOException.class, () -> store.open(notFile, object, 1));
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.LINUX)
+    void symbolicLinksAreNeitherReadNorPublished() throws Exception {
+        var store = store();
+        String ref = UUID.randomUUID() + ".ttseg";
+        var external = Files.write(keyDir.resolve("fixture"), encrypt(store, object, plain(12)));
+        Files.createSymbolicLink(store.resolve(ref), external);
+        assertThrows(java.io.IOException.class, () -> store.open(ref, object, 1));
+        var temp = Files.createSymbolicLink(dataDir.resolve(".import-" + UUID.randomUUID() + ".tmp"), external);
+        assertThrows(java.io.IOException.class, () -> store.publish(temp, UUID.randomUUID() + ".ttseg"));
+        assertTrue(Files.exists(external));
     }
 
     @Test
