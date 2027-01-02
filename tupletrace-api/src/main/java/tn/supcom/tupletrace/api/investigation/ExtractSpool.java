@@ -58,12 +58,11 @@ final class ExtractSpool implements AutoCloseable {
         Objects.requireNonNull(object, "objet");
         Objects.requireNonNull(body, "corps");
         Path file = store.newTemporaryFile();
-        boolean written = false;
         try {
             var digest = newDigest();
             long total = 0;
             int keyVersion;
-            try (var channel = FileChannel.open(file, StandardOpenOption.WRITE);
+            try (var channel = FileChannel.open(file, StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
                  var encrypted = store.encrypt(Channels.newOutputStream(channel), object)) {
                 byte[] chunk = new byte[CHUNK];
                 while (true) {
@@ -87,23 +86,24 @@ final class ExtractSpool implements AutoCloseable {
                 channel.force(true);
                 keyVersion = encrypted.keyVersion();
             }
-            var spool = new ExtractSpool(store, file, object, keyVersion, HexFormat.of().formatHex(digest.digest()), total);
-            written = true;
-            return spool;
-        } finally {
-            if (!written) {
+            return new ExtractSpool(store, file, object, keyVersion, HexFormat.of().formatHex(digest.digest()), total);
+        } catch (IOException | GeneralSecurityException | RuntimeException | Error failure) {
+            try {
                 Files.deleteIfExists(file);
+            } catch (IOException | SecurityException cleanup) {
+                failure.addSuppressed(cleanup);
             }
+            throw failure;
         }
     }
 
     /** Nouvelle lecture déchiffrée et authentifiée de l'extrait, depuis le début. */
     InputStream open() throws IOException, GeneralSecurityException {
-        var in = Files.newInputStream(file);
+        var in = Files.newInputStream(file, java.nio.file.LinkOption.NOFOLLOW_LINKS);
         try {
             return store.decrypt(in, object, keyVersion);
         } catch (IOException | GeneralSecurityException | RuntimeException failure) {
-            in.close();
+            try { in.close(); } catch (IOException close) { failure.addSuppressed(close); }
             throw failure;
         }
     }

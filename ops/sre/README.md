@@ -131,8 +131,22 @@ Le test `python -B -m unittest discover -s ops/sre -p test_inventory.py`
 exerce la requête documentaire avec des noms fictifs et SQLite en mémoire.
 Les cas C2-T01 à C2-T08 et le contrôle des noms inconnus et fichiers manquants
 ont été exécutés. L'indisponibilité est simulée en détachant le schéma.
-Les droits PostgreSQL, le système de fichiers et la réconciliation des
-transactions restent à vérifier sur un silo dédié.
+Le profil Maven `postgres-it` exécute aussi
+`PostgresV14DistributionIT.documentedInventoryProtectsVersionsAndCopiesEvenAfterRevocation`.
+Ce test extrait la requête du guide, lie les noms en paramètres JDBC et
+l’exécute en lecture seule avec `tt_migrator` sur les tables réelles du
+cluster de test. Les lectures avant et après révocation vérifient la rétention
+des versions et des copies. Le test couvre aussi les fichiers manquants,
+temporaires, inconnus, incertains et orphelins confirmés. Le booléen de
+réconciliation est fourni par la fixture. Il reste à justifier par l’opérateur
+en exploitation, avec les droits de lecture complets du compte d’inventaire.
+
+`SegmentedAeadStoreTest` recopie un fichier multisegment et son magasin de
+test dans un autre répertoire, vérifie le refus sans clé, relit les octets
+puis contrôle le rejet d’un dernier segment altéré. Compléter l’exercice en
+silo par une comparaison des couples `storage_ref, key_version` des deux
+tables, et des versions de marquage des protections et copies. Vérifier les
+clés publiques historiques et les signatures du registre avant remise en service.
 
 Avec les utilitaires PostgreSQL 17 et un fichier de mot de passe protégé,
 utiliser la tâche Backup sur le poste Windows. Le format custom ne chiffre pas

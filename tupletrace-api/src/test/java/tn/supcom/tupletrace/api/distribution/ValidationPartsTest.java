@@ -87,6 +87,8 @@ class ValidationPartsTest {
         Path recent = Files.writeString(directory.resolve(".import-" + UUID.randomUUID() + ".tmp"), "x");
         Path copy = Files.writeString(directory.resolve(UUID.randomUUID() + ".ttseg"), "x");
         Path other = Files.writeString(directory.resolve("notes.tmp"), "x");
+        Path unrelated = Files.writeString(directory.resolve(".import-not-a-uuid.tmp"), "keep");
+        Files.setLastModifiedTime(unrelated, FileTime.from(now.minus(Duration.ofDays(1))));
         Files.setLastModifiedTime(old, FileTime.from(now.minus(Duration.ofMinutes(16))));
         Files.setLastModifiedTime(recent, FileTime.from(now.minus(Duration.ofMinutes(14))));
         for (Path untouched : new Path[] {copy, other}) {
@@ -97,6 +99,7 @@ class ValidationPartsTest {
         assertTrue(Files.exists(recent));
         assertTrue(Files.exists(copy), "un fichier définitif n'est jamais touché");
         assertTrue(Files.exists(other));
+        assertTrue(Files.exists(unrelated));
         assertEquals(0, OrphanCleanup.clean(directory.resolve("absent"), now));
     }
 

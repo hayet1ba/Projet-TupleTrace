@@ -43,7 +43,7 @@ import java.util.function.Supplier;
  *       distribution (409), limiteur propre (429). La ressource répond alors 202.</li>
  *   <li><b>{@link #run}</b>, asynchrone, hors transaction : clé REGISTRY active et clé de marquage de la
  *       protection, puis une copie par destinataire, en séquence (déchiffrement en flux de la PROTECTED,
- *       individualize, chiffrement, contrôle des empreintes, renommage). Le délai maximal s'applique
+ *       individualize, chiffrement, contrôle des empreintes, publication). Le délai maximal s'applique
  *       jusque-là, jamais après.</li>
  *   <li><b>Une transaction courte</b>, dans l'ordre des verrous de V16 : copies, puis pour chacune
  *       l'entrée du registre, sa signature Ed25519 et l'insertion de la signature, puis VALIDATED, puis
@@ -159,8 +159,13 @@ final class DistributionValidationService {
                 throw new ValidationFailure(Code.TIMEOUT, "délai dépassé avant la transaction finale");
             }
             commit(transactions, accepted, signer, copies);     // le délai ne s'applique plus
-            LOG.log(System.Logger.Level.INFO, "Distribution {0} validée : {1} copie(s)",
-                    source.distributionId(), copies.size());
+            // Once committed, a diagnostic failure must never trigger file cleanup.
+            try {
+                LOG.log(System.Logger.Level.INFO, "Distribution {0} validée : {1} copie(s)",
+                        source.distributionId(), copies.size());
+            } catch (RuntimeException ignored) {
+                // The transactional audit is already committed.
+            }
         } catch (MarkingRefusedException refused) {
             if (DatasetProtectionService.DETERMINISTIC.contains(refused.code())) {
                 failure = fail(transactions, accepted);
@@ -178,10 +183,13 @@ final class DistributionValidationService {
             failure = Code.UNAVAILABLE;
             log(source, failure, unavailable.getClass().getSimpleName());
         } finally {
-            if (failure != null && failure != Code.OUTCOME_UNKNOWN) {
-                files.forEach(DistributionValidationService::deleteQuietly);
+            try {
+                if (failure != null && failure != Code.OUTCOME_UNKNOWN) {
+                    files.forEach(DistributionValidationService::deleteQuietly);
+                }
+            } finally {
+                tracker.finish(source.distributionId(), accepted.attempt(), Optional.ofNullable(failure));
             }
-            tracker.finish(source.distributionId(), accepted.attempt(), Optional.ofNullable(failure));
         }
         return Optional.ofNullable(failure);
     }

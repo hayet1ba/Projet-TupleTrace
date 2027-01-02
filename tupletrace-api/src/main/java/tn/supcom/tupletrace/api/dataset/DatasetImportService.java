@@ -42,7 +42,7 @@ import java.util.UUID;
  *       de la partie « file » ; validation par le moteur qim ({@link CsvStreamReader}) ; écriture de la
  *       forme canonique ({@link CsvWriter}, toujours virgule + point) ; SHA-256 de cette forme
  *       canonique ; chiffrement par segments dans un fichier temporaire de {@code TT_DATASET_DIR} ;
- *       renommage atomique en {@code <uuid>.ttseg}.</li>
+ *       publication atomique en {@code <uuid>.ttseg}.</li>
  *   <li><b>Transaction courte</b>, une seule connexion : jeu + schéma + version +
  *       {@code AuditTrail.append(DATASET_IMPORTED)}. Tout est validé ensemble ou rien.</li>
  *   <li><b>Refus</b> : fichier supprimé, puis événement {@code DATASET_IMPORT_REJECTED} dans une
@@ -181,7 +181,7 @@ public final class DatasetImportService {
     /** Lit le CSV par lots validés et écrit sa forme canonique, chiffrée, dans {@code temporary}. */
     private Written writeEncrypted(Path temporary, SegmentedAeadStore.ObjectId object, DatasetSchema schema,
                                    CsvFormat format, InputStream csv) {
-        try (var channel = FileChannel.open(temporary, StandardOpenOption.WRITE);
+        try (var channel = FileChannel.open(temporary, StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
              var file = Channels.newOutputStream(channel)) {
             var sha256 = MessageDigest.getInstance("SHA-256");
             var encrypted = store.encrypt(file, object);
